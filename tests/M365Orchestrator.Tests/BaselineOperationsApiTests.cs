@@ -59,7 +59,7 @@ public sealed class BaselineOperationsApiTests
             var preview = await previewResponse.Content.ReadFromJsonAsync<PreviewResponse>();
             Assert.Equal(2, preview!.Tenants.Length);
             Assert.False(Assert.Single(preview.Tenants, item => item.TenantId == managedTenant.Id).IsValid);
-            Assert.Contains("prefix", string.Join(' ', Assert.Single(preview.Tenants, item => item.TenantId == managedTenant.Id).Errors), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("PRJ-", string.Join(' ', Assert.Single(preview.Tenants, item => item.TenantId == managedTenant.Id).Errors), StringComparison.OrdinalIgnoreCase);
             Assert.Contains("scope", string.Join(' ', Assert.Single(preview.Tenants, item => item.TenantId == otherTenant.Id).Errors), StringComparison.OrdinalIgnoreCase);
 
             using var prepareResponse = await client.PostAsJsonAsync("/api/v1/baselines/prepare", new BaselineRequest("project-room", [

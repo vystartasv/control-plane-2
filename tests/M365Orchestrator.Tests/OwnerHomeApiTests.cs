@@ -39,8 +39,8 @@ public sealed class OwnerHomeApiTests
                 await db.Database.MigrateAsync();
                 db.Tenants.AddRange(tenant, other);
                 db.Manifests.AddRange(
-                    new WorkspaceManifest { TenantId = tenant.Id, ApprovalStatus = "pending_approval", LastDriftStatus = "drifted", AttestationStatus = "overdue", ReviewDueAt = now.AddDays(30) },
-                    new WorkspaceManifest { TenantId = tenant.Id, ReviewDueAt = now.AddDays(-1) },
+                    new WorkspaceManifest { TenantId = tenant.Id, TargetResourceUri = "https://example.invalid/sites/one", ApprovalStatus = "pending_approval", LastDriftStatus = "drifted", AttestationStatus = "overdue", ReviewDueAt = now.AddDays(30) },
+                    new WorkspaceManifest { TenantId = tenant.Id, TargetResourceUri = "https://example.invalid/sites/two", ReviewDueAt = now.AddDays(-1) },
                     new WorkspaceManifest { TenantId = other.Id, ApprovalStatus = "pending_approval" });
                 db.Jobs.AddRange(
                     new Job { TenantId = tenant.Id, Status = "queued" },

@@ -288,7 +288,7 @@ internal static class OperationalNotifications
         {
             notices.Add(new("NOTIFY_WEBHOOK", new OperationalWebhookPayload(webhookUrl!,
                 sourceJob.JobType == JobTypes.Onboard ? "health_check_error" : "job_failed",
-                sourceJob.Id, sourceJob.JobType, string.Empty, recipients, tenant.Id, tenant.EntraTenantId,
+                sourceJob.Id, string.Empty, sourceJob.JobType, recipients, tenant.Id, tenant.EntraTenantId,
                 tenantName, status, errorSummary, adminUrl)));
         }
 

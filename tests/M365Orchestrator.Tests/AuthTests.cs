@@ -90,15 +90,17 @@ public sealed class AuthTests
     public async Task TenantRolesRequireAnEntraRoleAndAnExplicitTenantGrant()
     {
         var managedTenant = Guid.NewGuid();
+        var scopedOperatorId = Guid.NewGuid();
+        var scopedGroupId = Guid.NewGuid();
         var config = Config(new Dictionary<string, string?>
         {
             ["OperatorAuth:TenantGrants:0:ManagedTenantId"] = managedTenant.ToString(),
             ["OperatorAuth:TenantGrants:0:OperatorTenantId"] = HomeTenant.ToString(),
-            ["OperatorAuth:TenantGrants:0:SubjectId"] = OperatorId.ToString(),
+            ["OperatorAuth:TenantGrants:0:SubjectId"] = scopedOperatorId.ToString(),
             ["OperatorAuth:TenantGrants:0:Role"] = EntraWebAuth.TenantOperator,
             ["OperatorAuth:TenantGrants:1:ManagedTenantId"] = Guid.NewGuid().ToString(),
             ["OperatorAuth:TenantGrants:1:OperatorTenantId"] = HomeTenant.ToString(),
-            ["OperatorAuth:TenantGrants:1:SubjectId"] = OperatorGroup.ToString(),
+            ["OperatorAuth:TenantGrants:1:SubjectId"] = scopedGroupId.ToString(),
             ["OperatorAuth:TenantGrants:1:Role"] = EntraWebAuth.TenantApprover
         });
         var services = new ServiceCollection();
@@ -107,8 +109,8 @@ public sealed class AuthTests
         await using var provider = services.BuildServiceProvider();
         var auth = provider.GetRequiredService<IAuthorizationService>();
         var grantOptions = provider.GetRequiredService<IOptions<OperatorAuthOptions>>().Value;
-        var operatorUser = User(HomeTenant, OperatorId, new Claim("roles", EntraWebAuth.TenantOperator));
-        var viewerOnly = User(HomeTenant, OperatorId, new Claim("roles", EntraWebAuth.TenantViewer));
+        var operatorUser = User(HomeTenant, scopedOperatorId, new Claim("roles", EntraWebAuth.TenantOperator));
+        var viewerOnly = User(HomeTenant, scopedOperatorId, new Claim("roles", EntraWebAuth.TenantViewer));
 
         Assert.True((await auth.AuthorizeAsync(operatorUser, EntraWebAuth.TenantViewer)).Succeeded);
         Assert.True((await auth.AuthorizeAsync(operatorUser, EntraWebAuth.TenantOperator)).Succeeded);
@@ -117,8 +119,8 @@ public sealed class AuthTests
         Assert.False(EntraWebAuth.HasTenantGrant(grantOptions, operatorUser, Guid.NewGuid(), EntraWebAuth.TenantOperator));
         Assert.False((await auth.AuthorizeAsync(viewerOnly, EntraWebAuth.TenantOperator)).Succeeded);
         Assert.Empty(EntraWebAuth.GetManagedTenantIds(grantOptions,
-            User(Guid.NewGuid(), OperatorId, new Claim("roles", EntraWebAuth.TenantOperator))));
-        var groupApprover = User(HomeTenant, Guid.NewGuid(), new Claim("groups", OperatorGroup.ToString()),
+            User(Guid.NewGuid(), scopedOperatorId, new Claim("roles", EntraWebAuth.TenantOperator))));
+        var groupApprover = User(HomeTenant, Guid.NewGuid(), new Claim("groups", scopedGroupId.ToString()),
             new Claim("roles", EntraWebAuth.TenantApprover));
         Assert.True((await auth.AuthorizeAsync(groupApprover, EntraWebAuth.TenantApprover)).Succeeded);
     }
@@ -269,7 +271,7 @@ public sealed class AuthTests
             var keyId = ReadKeyId(Uri.UnescapeDataString(field["client_assertion=".Length..]));
             return new(HttpStatusCode.OK)
             {
-                Content = System.Net.Http.Json.JsonContent.Create(new { access_token = keyId, expires_in = 3600 })
+                Content = System.Net.Http.Json.JsonContent.Create(new { token_type = "Bearer", access_token = keyId, expires_in = 3600 })
             };
         }
     }
