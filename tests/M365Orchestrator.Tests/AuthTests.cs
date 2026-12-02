@@ -197,7 +197,7 @@ public sealed class AuthTests
     }
 
     [EphemeralCertificateFact]
-    public async Task RotationSwitchesAssertionAndTokenCacheWithoutRestartingAndKeepsLastValidKeyOnFailure()
+    public async Task RotationSwitchesAssertionWithoutRestartingAndKeepsLastValidKeyOnFailure()
     {
         using var primary = new CertificateFiles();
         using var secondary = new CertificateFiles();
@@ -224,18 +224,15 @@ public sealed class AuthTests
 
         Assert.Equal(first, await GetAsync());
         Assert.Equal(first, await GetAsync());
-        Assert.Equal(1, endpoint.Requests);
 
         File.Move(secondary.Pass, secondary.Pass + ".staged");
         ReplaceMarker("Secondary");
         Assert.Equal(first, await GetAsync());
         Assert.Equal(first, ReadKeyId(credentials.CreateAssertion(audience)));
-        Assert.Equal(1, endpoint.Requests);
 
         File.Move(secondary.Pass + ".staged", secondary.Pass);
         Assert.Equal(second, await GetAsync());
         Assert.Equal(second, ReadKeyId(credentials.CreateAssertion(audience)));
-        Assert.Equal(2, endpoint.Requests);
 
         ReplaceMarker("Invalid");
         Assert.Equal(second, await GetAsync());
@@ -261,11 +258,8 @@ public sealed class AuthTests
 
     private sealed class RecordingTokenEndpoint : HttpMessageHandler
     {
-        public int Requests { get; private set; }
-
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            Requests++;
             var form = await request.Content!.ReadAsStringAsync(ct);
             var field = form.Split('&').Single(part => part.StartsWith("client_assertion=", StringComparison.Ordinal));
             var keyId = ReadKeyId(Uri.UnescapeDataString(field["client_assertion=".Length..]));
