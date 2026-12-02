@@ -27,7 +27,7 @@ public sealed class AuthTests
     private static readonly Guid OperatorGroup = Guid.NewGuid();
 
     [Fact]
-    public async Task CustomerAndOperatorPoliciesRequireRoleOrHomeTenantAllowlist()
+    public async Task CustomerAdminAndOwnerPoliciesRequireRoleOrHomeTenantAllowlist()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -41,11 +41,15 @@ public sealed class AuthTests
         Assert.False((await auth.AuthorizeAsync(User(anotherTenant, Guid.NewGuid()),
             EntraWebAuth.CustomerAdmin)).Succeeded);
         Assert.True((await auth.AuthorizeAsync(User(HomeTenant, OperatorId),
-            EntraWebAuth.Operator)).Succeeded);
+            EntraWebAuth.Owner)).Succeeded);
         Assert.True((await auth.AuthorizeAsync(User(HomeTenant, Guid.NewGuid(), new Claim("groups", OperatorGroup.ToString())),
-            EntraWebAuth.Operator)).Succeeded);
+            EntraWebAuth.Owner)).Succeeded);
         Assert.False((await auth.AuthorizeAsync(User(anotherTenant, OperatorId, new Claim("groups", OperatorGroup.ToString())),
-            EntraWebAuth.Operator)).Succeeded);
+            EntraWebAuth.Owner)).Succeeded);
+        Assert.False((await auth.AuthorizeAsync(User(HomeTenant, Guid.NewGuid(),
+            new Claim("local_admin", "true"), new Claim("must_change_password", "true")), EntraWebAuth.Owner)).Succeeded);
+        Assert.True((await auth.AuthorizeAsync(User(HomeTenant, Guid.NewGuid(),
+            new Claim("local_admin", "true"), new Claim("must_change_password", "false")), EntraWebAuth.Owner)).Succeeded);
     }
 
     [Fact]
