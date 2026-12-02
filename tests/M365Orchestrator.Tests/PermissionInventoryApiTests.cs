@@ -112,7 +112,7 @@ public sealed class PermissionInventoryApiTests
         private static readonly Guid OperatorTenant = Guid.Parse("d868e2f7-7238-4598-8d28-46056f917e81");
         private static readonly Guid Subject = Guid.Parse("55f27663-2f15-47ae-96fc-22db7268140f");
 
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        protected override IHost CreateHost(IHostBuilder builder)
         {
             builder.ConfigureHostConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -128,6 +128,11 @@ public sealed class PermissionInventoryApiTests
                 ["OperatorAuth:TenantGrants:0:Role"] = EntraWebAuth.TenantViewer,
                 ["SyntheticOwner"] = owner.ToString()
             }));
+            return base.CreateHost(builder);
+        }
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
             builder.ConfigureServices(services =>
             {
                 services.AddAuthentication(options =>

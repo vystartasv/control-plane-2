@@ -77,7 +77,7 @@ public sealed class TenantAuditExportTests
     {
         private static readonly Guid Subject = Guid.Parse("7e3af9ca-3efa-4895-9456-a065e6e89cd5");
 
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        protected override IHost CreateHost(IHostBuilder builder)
         {
             builder.ConfigureHostConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -91,6 +91,11 @@ public sealed class TenantAuditExportTests
                 ["OperatorAuth:TenantGrants:0:SubjectId"] = Subject.ToString(),
                 ["OperatorAuth:TenantGrants:0:Role"] = EntraWebAuth.TenantViewer
             }));
+            return base.CreateHost(builder);
+        }
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
             builder.ConfigureServices(services =>
             {
                 services.AddAuthentication(options => { options.DefaultScheme = "Synthetic"; options.DefaultChallengeScheme = "Synthetic"; })

@@ -13,6 +13,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using M365Orchestrator.Domain;
 using M365Orchestrator.Infrastructure;
+using M365Orchestrator.Web.Auth;
 using Npgsql;
 using Xunit;
 

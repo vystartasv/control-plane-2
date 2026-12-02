@@ -15,6 +15,7 @@ using M365Orchestrator.Domain;
 using M365Orchestrator.Infrastructure;
 using M365Orchestrator.Web.Auth;
 using Npgsql;
+using Xunit;
 
 namespace M365Orchestrator.Tests;
 
@@ -94,7 +95,7 @@ public sealed class BaselineOperationsApiTests
     {
         private static readonly Guid Subject = Guid.Parse("e4e64e4a-d6c2-43ef-96ca-0d5d43c8182a");
 
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        protected override IHost CreateHost(IHostBuilder builder)
         {
             builder.ConfigureHostConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -107,6 +108,11 @@ public sealed class BaselineOperationsApiTests
                 ["OperatorAuth:TenantGrants:0:SubjectId"] = Subject.ToString(),
                 ["OperatorAuth:TenantGrants:0:Role"] = EntraWebAuth.TenantOperator
             }));
+            return base.CreateHost(builder);
+        }
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
             builder.ConfigureServices(services =>
             {
                 services.AddAuthentication(options =>
