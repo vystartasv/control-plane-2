@@ -15,9 +15,7 @@ namespace M365Orchestrator.Web.Auth;
 public static partial class EntraWebAuth
 {
     public const string CustomerAdmin = "CustomerAdmin";
-    public const string Operator = "Operator";
-    public const string PortalUser = "PortalUser";
-    public const string Requester = "Requester";
+    public const string Owner = "Owner";
     private const string Organizations = EntraCredentials.LoginOrigin + "/organizations/v2.0";
     private const string ConsentCallback = "/auth/consent/callback";
     private const string GlobalAdministrator = "62e90394-69f5-4237-9190-012177145e10";
@@ -50,6 +48,20 @@ public static partial class EntraWebAuth
                 {
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return Task.CompletedTask;
+                };
+                options.Events.OnValidatePrincipal = async context =>
+                {
+                    var id = context.Principal?.FindFirstValue("local_admin_id");
+                    if (!Guid.TryParse(id, out var adminId)) return;
+                    var db = context.HttpContext.RequestServices.GetRequiredService<OrchestratorDb>();
+                    var admin = await db.LocalAdmins.AsNoTracking().SingleOrDefaultAsync(
+                        a => a.Id == adminId && a.IsEnabled, context.HttpContext.RequestAborted);
+                    var mustChange = context.Principal?.HasClaim("must_change_password", "true") == true;
+                    if (admin is null || admin.MustChangePassword != mustChange)
+                    {
+                        context.RejectPrincipal();
+                        await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                    }
                 };
             })
             .AddOpenIdConnect(options =>
@@ -135,7 +147,7 @@ public static partial class EntraWebAuth
                         identity.AddClaim(new Claim("must_change_password", admin.MustChangePassword ? "true" : "false"));
                     }
                     else if (linkId is not null)
-                        context.Fail("This Entra account is already linked to another operator account.");
+                        context.Fail("This Entra account is already linked to another account.");
                 };
                 options.Events.OnRemoteFailure = async context =>
                 {
@@ -149,9 +161,9 @@ public static partial class EntraWebAuth
             (user.IsInRole(CustomerAdmin) || user.FindAll("wids").Any(role =>
                 role.Value is GlobalAdministrator or SharePointAdministrator));
 
-        bool IsOperator(ClaimsPrincipal user) =>
-            (user.HasClaim("local_admin", "true") && !user.HasClaim("must_change_password", "true")) ||
-            user.HasClaim("local_operator", "true") ||
+        bool IsOwner(ClaimsPrincipal user) =>
+            ((user.HasClaim("local_admin", "true") || user.HasClaim("local_operator", "true"))
+                && !user.HasClaim("must_change_password", "true")) ||
             GetTenantId(user) == homeTenant && homeTenant != Guid.Empty && ClaimId(user, "oid") is { } oid &&
             (users.Contains(oid) || user.FindAll("groups")
                 .Any(group => Guid.TryParse(group.Value, out var id) && groups.Contains(id)));
@@ -159,12 +171,8 @@ public static partial class EntraWebAuth
         services.AddAuthorizationBuilder()
             .AddPolicy(CustomerAdmin, policy => policy.RequireAuthenticatedUser()
                 .RequireAssertion(context => IsCustomerAdmin(context.User)))
-            .AddPolicy(Operator, policy => policy.RequireAuthenticatedUser()
-                .RequireAssertion(context => IsOperator(context.User)))
-            .AddPolicy(PortalUser, policy => policy.RequireAuthenticatedUser()
-                .RequireAssertion(context => IsCustomerAdmin(context.User) || IsOperator(context.User)))
-            .AddPolicy(Requester, policy => policy.RequireAuthenticatedUser()
-                .RequireAssertion(context => GetTenantId(context.User) is not null && ClaimId(context.User, "oid") is not null));
+            .AddPolicy(Owner, policy => policy.RequireAuthenticatedUser()
+                .RequireAssertion(context => IsOwner(context.User)));
         return services;
     }
 

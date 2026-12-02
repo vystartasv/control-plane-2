@@ -10,7 +10,7 @@ This status follows the supplied v6 specification pack and describes the impleme
 | Advisory-locked schema migration | Implemented by the one-shot migrator before web and worker start. |
 | Bootstrap operator and credential upgrade | Implemented with a generated one-time password, PBKDF2 hash, forced password rotation, Entra account linking, and local-password disablement. |
 | `/setup` wizard | Implemented for credential setup, certificate generation or existing PFX upload, public `.cer` download, Entra token verification, and persisted setup completion. Uploaded PFX keys are re-exported with a generated password encrypted in `system_settings`. |
-| Entra consent and onboarding | Implemented for customer admin consent, tenant permission discovery, and tenant-scoped approver management. |
+| Entra consent and onboarding | The setup wizard supports the Owner’s Entra app registration, certificate, and token test. Customer self-service onboarding is deferred; connect and manage tenants from the single Owner admin workspace. |
 
 ## WP2 — App Catalog and rollout
 
@@ -35,7 +35,7 @@ This status follows the supplied v6 specification pack and describes the impleme
 
 | Requirement | Status |
 | --- | --- |
-| Operator and customer portals | Implemented for onboarding, package approval, jobs, audit, manifests, requests, and tenant governance. |
+| Admin workspace and access | Implemented as one Owner admin workspace for connected tenants, package approval, jobs, audit, manifests, requests, and governance. Customer self-service pages and customer roles are deferred; the Owner role is the only interactive role in this release. |
 | Dynamic settings and certificate rotation | Implemented for database-backed notification, scope, scheduler, and demo settings; encrypted secrets; and generate, verify, activate, and retire certificate slots. Workers reload persistent settings before processing each job. |
 | Demo mode | Implemented for evaluation banner, tenant workspace and hourly job limits, configurable tenant lifetime, expiration, and expired manifest/job/audit cleanup. |
 | Metrics and operations | Implemented for `/healthz`, aggregate `/metrics`, setup, requests, attestation, and governance reports. |
@@ -53,6 +53,6 @@ The v6 migrations add settings, local-admin, template, governance, and app-manag
 | Web image | `ghcr.io/vystartasv/m365-orchestrator-web:v6.0.0`, index digest `sha256:3f7a78ab470af8155bf97d975407feac83201ba453d289636d7742c06d0364ac`. |
 | Worker image | `ghcr.io/vystartasv/m365-orchestrator-worker:v6.0.0`, index digest `sha256:2000559db9147c49254d205aeb392d2f8286a583a6aaadca0075f0a8f97b318f`. |
 | Platforms and smoke | Both images publish `linux/amd64` and `linux/arm64`. The published arm64 images were pulled and started with Compose; `/healthz`, `/setup`, and `/metrics` returned HTTP 200. |
-| Production deployment | No production migration, M365 tenant write, or backup has been performed. The existing VPS routes its current hostnames through Nginx, and no M365 hostname/DNS record or tenant application is configured for this service. |
+| Production deployment | See the current release and deployment evidence maintained by the project owner. No M365 tenant write or backup is performed by the first-run setup flow. |
 
 Live tenant rendering and App Catalog behavior for the new templates remain unverified because no tenant test was run. Historical site owners that predate the owner ledger remain deliberately untracked and are not removed. No production deployment, migration, tenant write, or backup was performed in this checkout.

@@ -24,13 +24,13 @@ internal static class PortalApi
 
     public static void MapPortalApi(this WebApplication app)
     {
-        var api = app.MapGroup("/api/v1").RequireAuthorization(EntraWebAuth.PortalUser);
+        var api = app.MapGroup("/api/v1").RequireAuthorization(EntraWebAuth.Owner);
         api.AddEndpointFilter(async (context, next) =>
         {
             var http = context.HttpContext;
             var auth = http.RequestServices.GetRequiredService<IAuthorizationService>();
             http.RequestServices.GetRequiredService<PortalScope>().IsOperator =
-                (await auth.AuthorizeAsync(http.User, EntraWebAuth.Operator)).Succeeded;
+                (await auth.AuthorizeAsync(http.User, EntraWebAuth.Owner)).Succeeded;
             if (HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method)
                 || HttpMethods.IsDelete(http.Request.Method) || HttpMethods.IsPatch(http.Request.Method))
             {
@@ -70,7 +70,7 @@ internal static class PortalApi
             Results.Ok(new
             {
                 requestToken = antiforgery.GetAndStoreTokens(http).RequestToken,
-                isOperator = (await auth.AuthorizeAsync(http.User, EntraWebAuth.Operator)).Succeeded,
+                isOperator = (await auth.AuthorizeAsync(http.User, EntraWebAuth.Owner)).Succeeded,
                 isCustomerAdmin = (await auth.AuthorizeAsync(http.User, EntraWebAuth.CustomerAdmin)).Succeeded,
                 entraTenantId = EntraWebAuth.GetTenantId(http.User)
             }));
@@ -87,7 +87,7 @@ internal static class PortalApi
             }).ToListAsync(ct));
         });
         api.MapPost("/tenants/{id:guid}/health-check", QueueHealthAsync);
-        api.MapPut("/tenants/{id:guid}/approvers", SaveApproversAsync).RequireAuthorization(EntraWebAuth.CustomerAdmin);
+        api.MapPut("/tenants/{id:guid}/approvers", SaveApproversAsync).RequireAuthorization(EntraWebAuth.Owner);
         api.MapPost("/tenants/{id:guid}/drift-scan", QueueDriftAsync);
         api.MapPost("/tenants/{id:guid}/capture", CaptureAsync);
         api.MapGet("/tenants/{id:guid}/governance-report", GovernanceReportAsync);
@@ -96,7 +96,7 @@ internal static class PortalApi
             Results.Ok(await scope.Templates.AsNoTracking().OrderBy(t => t.Name)
                 .Select(t => new { id = t.Slug, t.Name, summary = t.Description, t.RequiresApproval,
                     prefix = WorkspaceTemplates.Prefix(t) }).ToListAsync(ct)));
-        api.MapPost("/templates", CreateTemplateAsync).RequireAuthorization(EntraWebAuth.Operator);
+        api.MapPost("/templates", CreateTemplateAsync).RequireAuthorization(EntraWebAuth.Owner);
         api.MapGet("/manifests", async (PortalScope scope, Guid? tenantId, CancellationToken ct) =>
             Results.Ok(await scope.Manifests.AsNoTracking().Where(m => tenantId == null || m.TenantId == tenantId)
                 .OrderByDescending(m => m.UpdatedAt).Take(250).ToListAsync(ct)));
@@ -106,19 +106,19 @@ internal static class PortalApi
         api.MapPost("/manifests/{id:guid}/reconcile", (Guid id, PortalScope scope, CancellationToken ct) =>
             QueueManifestAsync(id, "apply", scope, ct));
         api.MapPost("/manifests/{id:guid}/lifecycle", LifecycleAsync);
-        api.MapPost("/manifests/{id:guid}/approval", ApproveManifestAsync).RequireAuthorization(EntraWebAuth.Operator);
+        api.MapPost("/manifests/{id:guid}/approval", ApproveManifestAsync).RequireAuthorization(EntraWebAuth.Owner);
 
         api.MapGet("/packages", async (PortalScope scope, CancellationToken ct) =>
             Results.Ok(await scope.Db.Packages.AsNoTracking().OrderByDescending(p => p.CreatedAt)
                 .Select(p => new { p.Id, p.Name, p.SolutionId, p.Version, p.Sha256, p.PermissionRequestsJson,
                     p.RequiresApproval, p.ApprovedAt, p.ApprovedBy }).Take(250).ToListAsync(ct)))
-            .RequireAuthorization(EntraWebAuth.Operator);
-        api.MapPost("/packages", UploadAsync).RequireAuthorization(EntraWebAuth.Operator);
-        api.MapPost("/packages/{id:guid}/approve", ApprovePackageAsync).RequireAuthorization(EntraWebAuth.Operator);
-        api.MapPost("/packages/{id:guid}/deploy", DeployAsync).RequireAuthorization(EntraWebAuth.Operator);
-        api.MapPost("/rollouts", RolloutAsync).RequireAuthorization(EntraWebAuth.Operator);
-        api.MapGet("/settings", ReadSettingsAsync).RequireAuthorization(EntraWebAuth.Operator);
-        api.MapPut("/settings/{key}", SaveSettingAsync).RequireAuthorization(EntraWebAuth.Operator);
+            .RequireAuthorization(EntraWebAuth.Owner);
+        api.MapPost("/packages", UploadAsync).RequireAuthorization(EntraWebAuth.Owner);
+        api.MapPost("/packages/{id:guid}/approve", ApprovePackageAsync).RequireAuthorization(EntraWebAuth.Owner);
+        api.MapPost("/packages/{id:guid}/deploy", DeployAsync).RequireAuthorization(EntraWebAuth.Owner);
+        api.MapPost("/rollouts", RolloutAsync).RequireAuthorization(EntraWebAuth.Owner);
+        api.MapGet("/settings", ReadSettingsAsync).RequireAuthorization(EntraWebAuth.Owner);
+        api.MapPut("/settings/{key}", SaveSettingAsync).RequireAuthorization(EntraWebAuth.Owner);
 
         api.MapGet("/jobs", async (PortalScope scope, Guid? tenantId, string? status, CancellationToken ct) =>
             Results.Ok(await scope.Jobs.AsNoTracking().Where(j => (tenantId == null || j.TenantId == tenantId)
@@ -145,7 +145,7 @@ internal static class PortalApi
                 }).ToListAsync(ct)));
 
         app.MapPost("/api/v1/manifests/{id:guid}/attest", AttestAsync)
-            .RequireAuthorization(EntraWebAuth.Requester);
+            .RequireAuthorization(EntraWebAuth.Owner);
     }
 
     private static async Task<IResult> ReadSettingsAsync(OrchestratorDb db, IConfiguration configuration, IDataProtectionProvider protection,
@@ -280,7 +280,7 @@ internal static class PortalApi
 
     public static void MapWorkspaceRequests(this WebApplication app)
     {
-        var requests = app.MapGroup("/api/v1/requests").RequireAuthorization(EntraWebAuth.Requester);
+        var requests = app.MapGroup("/api/v1/requests").RequireAuthorization(EntraWebAuth.Owner);
         requests.MapGet("/context", async (PortalScope scope, CancellationToken ct) =>
         {
             var tenantId = scope.CallerTenantId;
@@ -728,13 +728,13 @@ internal static class PortalApi
         {
             return Results.BadRequest(new { error = "Request token is invalid. Reload and retry." });
         }
-        scope.IsOperator = (await authorization.AuthorizeAsync(http.User, EntraWebAuth.Operator)).Succeeded;
+        scope.IsOperator = (await authorization.AuthorizeAsync(http.User, EntraWebAuth.Owner)).Succeeded;
         var manifest = await scope.Manifests.SingleOrDefaultAsync(m => m.Id == id, ct);
         if (manifest is null)
             return Results.NotFound();
         if (manifest.ApprovalStatus != "approved" || manifest.LifecycleState == "archived")
             return Results.Conflict(new { error = "Only approved, non-archived workspaces can be attested." });
-        var isOperator = (await authorization.AuthorizeAsync(http.User, EntraWebAuth.Operator)).Succeeded;
+        var isOperator = (await authorization.AuthorizeAsync(http.User, EntraWebAuth.Owner)).Succeeded;
         var isTenantAdmin = (await authorization.AuthorizeAsync(http.User, EntraWebAuth.CustomerAdmin)).Succeeded;
         if (!isOperator && !isTenantAdmin)
         {

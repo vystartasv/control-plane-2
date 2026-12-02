@@ -36,6 +36,9 @@ async function refresh() {
     const status = await api("/api/v1/setup/status");
     loginForm.hidden = status.isAuthenticated || status.setupCompleted && !status.localPasswordEnabled;
     credentialsForm.hidden = !status.isAuthenticated || !status.mustChangePassword;
+    document.querySelector("#current-password-field").hidden = status.mustChangePassword;
+    document.querySelector("#owner-ready").hidden = !status.isAuthenticated || status.mustChangePassword;
+    document.querySelector("#open-admin-workspace").hidden = !status.isAuthenticated || status.mustChangePassword;
     document.querySelector("#link-entra-form").hidden = !status.isAuthenticated || status.mustChangePassword || status.isEntraLinked;
     document.querySelector("#disable-password-form").hidden = !status.isAuthenticated || !status.isEntraSession || !status.localPasswordEnabled;
     document.querySelector("#entra-signin").hidden = !status.setupCompleted;
@@ -44,10 +47,8 @@ async function refresh() {
     document.querySelector("#setup-connect").hidden = !status.isAuthenticated || status.mustChangePassword || status.setupCompleted || !status.hasCertificate;
     uploadCertificateForm.hidden = !status.isAuthenticated || status.mustChangePassword || status.setupCompleted || status.hasCertificate;
     document.querySelector("#download-certificate").hidden = !status.hasCertificate;
-    if (status.isAuthenticated && status.email && !credentialsForm.hidden && !credentialsForm.elements.email.value)
-        credentialsForm.elements.email.value = status.email;
-    if (status.setupCompleted && status.isAuthenticated) {
-        showStatus("Setup is complete. Opening the operator console…");
+    if (status.setupCompleted && status.isAuthenticated && !status.mustChangePassword) {
+        showStatus("Setup is complete. Opening the admin workspace…");
         window.location.assign("/admin");
     }
 }
@@ -69,16 +70,20 @@ loginForm.addEventListener("submit", event => {
         const result = await api("/api/v1/setup/bootstrap-login", {
             email: data.get("email"), password: data.get("password")
         });
-        showStatus(result.mustChangePassword ? "Sign-in complete. Change the bootstrap credentials to continue." : "Operator account ready.");
+        showStatus(result.mustChangePassword ? "Sign-in complete. Create the Owner account to continue." : "Owner account ready.");
     });
 });
 
 credentialsForm.addEventListener("submit", event => {
     event.preventDefault();
-    submit(credentialsForm, data => api("/api/v1/setup/credentials", {
-        email: data.get("email"), currentPassword: data.get("currentPassword") || null,
-        password: data.get("password")
-    }));
+    submit(credentialsForm, data => {
+        if (data.get("password") !== data.get("confirmPassword"))
+            throw new Error("The new passwords do not match.");
+        return api("/api/v1/setup/credentials", {
+            email: data.get("email"), currentPassword: data.get("currentPassword") || null,
+            password: data.get("password"), confirmPassword: data.get("confirmPassword")
+        });
+    });
 });
 
 document.querySelector("#generate-certificate").addEventListener("click", async event => {

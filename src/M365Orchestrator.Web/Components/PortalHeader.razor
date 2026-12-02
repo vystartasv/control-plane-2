@@ -2,12 +2,12 @@
 <header class="topbar">
     <div class="topbar-inner">
         <a class="wordmark" href="/">M365 Orchestrator</a>
-        <nav aria-label="Portals">
-            <a href="/onboarding" aria-current="@(Current == "customer" ? "page" : null)">Customer portal</a>
-            <a href="/admin" aria-current="@(Current == "operator" ? "page" : null)">Operator console</a>
-            @if (Current == "operator")
+        <nav aria-label="Admin workspace">
+            <a href="/admin" aria-current="@(Current == "admin" ? "page" : null)">Admin workspace</a>
+            <a href="/admin/settings" aria-current="@(Current == "settings" ? "page" : null)">Settings</a>
+            @if (string.IsNullOrWhiteSpace(Configuration["Entra:ClientId"]))
             {
-                <a href="/admin/settings">Settings</a>
+                <a href="/setup">Connect Microsoft 365</a>
             }
         </nav>
     </div>

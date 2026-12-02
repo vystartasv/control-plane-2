@@ -1,15 +1,12 @@
 <PageTitle>@Title · M365 Orchestrator</PageTitle>
-<PortalHeader Current="@(Operator ? "operator" : "customer")" />
+<PortalHeader Current="admin" />
 
-<div class="portal" data-portal data-operator="@Operator.ToString().ToLowerInvariant()">
+<div class="portal" data-portal data-operator="true">
     <aside class="sidebar">
         <nav aria-label="Page sections">
-            <a href="#tenants">@(Operator ? "Tenants" : "Tenant connection")</a>
+            <a href="#tenants">Tenants</a>
             <a href="#workspaces">Workspaces</a>
-            @if (Operator)
-            {
-                <a href="#packages">SPFx packages</a>
-            }
+            <a href="#packages">SPFx packages</a>
             <a href="#jobs">Jobs</a>
             <a href="#audit">Audit log</a>
         </nav>
@@ -19,7 +16,7 @@
         <div class="page-heading">
             <div>
                 <h1>@Title</h1>
-                <p>@(Operator ? "Manage tenants, approvals, and staged SharePoint deployments." : "Connect your tenant and manage SharePoint workspace requests.")</p>
+                <p>Manage tenants, workspace requests, staged SharePoint deployments, and governance.</p>
             </div>
             <button type="button" data-action="refresh">Refresh data</button>
         </div>
@@ -29,32 +26,14 @@
 
         <section id="tenants">
             <div class="section-heading">
-                <h2>@(Operator ? "Tenant health" : "Tenant connection")</h2>
-                @if (!Operator)
-                {
-                    <a class="button primary" id="connect-link" href="/auth/consent/start" hidden>Connect Microsoft 365 tenant</a>
-                }
+                <h2>Tenant health</h2>
             </div>
-            @if (Operator)
-            {
-                <label class="scope-field">Tenant filter
-                    <select id="tenant-filter">
-                        <option value="">All tenants</option>
-                    </select>
-                </label>
-            }
+            <label class="scope-field">Tenant filter
+                <select id="tenant-filter">
+                    <option value="">All tenants</option>
+                </select>
+            </label>
             <div id="tenant-results" aria-busy="true"><p class="empty">Loading tenant health…</p></div>
-            @if (!Operator)
-            {
-                <details class="editor" id="approvers-editor">
-                    <summary>Workspace request approvers</summary>
-                    <form id="approvers-form">
-                        <p>Customer administrators can configure up to 20 addresses. Add them to the operator's email allowlist before SMTP notifications can be delivered.</p>
-                        <label>Approver email addresses<textarea name="emails" rows="4" placeholder="approver@example.com (one per line)"></textarea></label>
-                        <div class="actions"><button type="submit" class="primary">Save approvers</button></div>
-                    </form>
-                </details>
-            }
         </section>
 
         <section id="workspaces">
@@ -70,25 +49,19 @@
                     <p>Use a SharePoint manifest to describe the desired workspace. Save it before requesting a plan.</p>
                     <div class="fields">
                         <label>Tenant<select name="tenantId" class="tenant-select" required></select></label>
-                        @if (Operator)
-                        {
-                            <label>Rollout ring
-                                <select name="ring">
-                                    <option value="canary">Canary</option>
-                                    <option value="wave_1" selected>Wave 1</option>
-                                    <option value="all">All</option>
-                                </select>
-                            </label>
-                        }
+                        <label>Rollout ring
+                            <select name="ring">
+                                <option value="canary">Canary</option>
+                                <option value="wave_1" selected>Wave 1</option>
+                                <option value="all">All</option>
+                            </select>
+                        </label>
                     </div>
                     <label>Manifest JSON<textarea id="manifest-json" name="spec" rows="15" spellcheck="false" required></textarea></label>
                     <div class="actions">
-                        <button type="submit" class="primary" disabled>@(Operator ? "Save manifest" : "Submit manifest for approval")</button>
-                        @if (Operator)
-                        {
-                            <button type="button" data-action="approve-manifest" hidden>Approve saved revision</button>
-                            <button type="button" class="danger" data-action="reject-manifest" hidden>Reject saved revision</button>
-                        }
+                        <button type="submit" class="primary" disabled>Save manifest</button>
+                        <button type="button" data-action="approve-manifest" hidden>Approve saved revision</button>
+                        <button type="button" class="danger" data-action="reject-manifest" hidden>Reject saved revision</button>
                     </div>
                 </form>
             </details>
@@ -125,9 +98,7 @@
             </details>
         </section>
 
-        @if (Operator)
-        {
-            <section id="packages">
+        <section id="packages">
                 <div class="section-heading"><h2>SPFx packages</h2></div>
                 <div id="package-results" aria-busy="true"><p class="empty">Loading packages…</p></div>
                 <details id="upload-editor" class="editor">
@@ -152,8 +123,7 @@
                         <div class="actions"><button type="submit" class="primary" id="package-submit">Queue deployment</button></div>
                     </form>
                 </details>
-            </section>
-        }
+        </section>
 
         <section id="jobs">
             <div class="section-heading">
@@ -182,6 +152,5 @@
 </div>
 
 @code {
-    [Parameter] public bool Operator { get; set; }
-    private string Title => Operator ? "Operator console" : "Customer portal";
+    private string Title => "Admin workspace";
 }

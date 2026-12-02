@@ -63,6 +63,6 @@ internal static class BootstrapAdminInitializer
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
-        logger.LogWarning("{Banner}", $"\n====================================================================\n M365Orchestrator First-Time Setup Ready!\n Open:     {configuration["Entra:PublicOrigin"] ?? "http://localhost:8080"}/setup\n Login:    {email}\n Password: {password}\n====================================================================");
+        logger.LogWarning("{Banner}", $"\n====================================================================\n M365Orchestrator First-Time Setup Ready!\n Open:     {configuration["Entra:PublicOrigin"] ?? "http://localhost:8080"}/setup\n Login:    admin\n Password: {password}\n The password is one-time; create the Owner account immediately.\n====================================================================");
     }
 }

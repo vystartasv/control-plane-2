@@ -37,20 +37,20 @@ internal static class SetupApi
         setup.MapPost("/generate-cert", (HttpContext http, OrchestratorDb db, IConfiguration configuration,
             IDataProtectionProvider protection, IAntiforgery antiforgery, CancellationToken ct) =>
             GenerateCertificateAsync(http, db, configuration, protection, antiforgery, ct))
-            .RequireAuthorization(EntraWebAuth.Operator);
+            .RequireAuthorization(EntraWebAuth.Owner);
         setup.MapPost("/upload-cert", UploadCertificateAsync)
-            .RequireAuthorization(EntraWebAuth.Operator)
+            .RequireAuthorization(EntraWebAuth.Owner)
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(5 * 1024 * 1024))
             .DisableAntiforgery();
-        setup.MapGet("/cert.cer", DownloadCertificateAsync).RequireAuthorization(EntraWebAuth.Operator);
+        setup.MapGet("/cert.cer", DownloadCertificateAsync).RequireAuthorization(EntraWebAuth.Owner);
         setup.MapGet("/secondary.cer", (IConfiguration configuration) => DownloadCertificate(configuration, "secondary"))
-            .RequireAuthorization(EntraWebAuth.Operator);
-        setup.MapGet("/certificate-status", CertificateStatusAsync).RequireAuthorization(EntraWebAuth.Operator);
-        setup.MapPost("/generate-secondary-cert", GenerateSecondaryCertificateAsync).RequireAuthorization(EntraWebAuth.Operator);
-        setup.MapPost("/activate-secondary-cert", ActivateSecondaryCertificateAsync).RequireAuthorization(EntraWebAuth.Operator);
-        setup.MapPost("/activate-primary-cert", ActivatePrimaryCertificateAsync).RequireAuthorization(EntraWebAuth.Operator);
-        setup.MapPost("/retire-primary-cert", RetirePrimaryCertificateAsync).RequireAuthorization(EntraWebAuth.Operator);
-        setup.MapPost("/complete", CompleteAsync).RequireAuthorization(EntraWebAuth.Operator);
+            .RequireAuthorization(EntraWebAuth.Owner);
+        setup.MapGet("/certificate-status", CertificateStatusAsync).RequireAuthorization(EntraWebAuth.Owner);
+        setup.MapPost("/generate-secondary-cert", GenerateSecondaryCertificateAsync).RequireAuthorization(EntraWebAuth.Owner);
+        setup.MapPost("/activate-secondary-cert", ActivateSecondaryCertificateAsync).RequireAuthorization(EntraWebAuth.Owner);
+        setup.MapPost("/activate-primary-cert", ActivatePrimaryCertificateAsync).RequireAuthorization(EntraWebAuth.Owner);
+        setup.MapPost("/retire-primary-cert", RetirePrimaryCertificateAsync).RequireAuthorization(EntraWebAuth.Owner);
+        setup.MapPost("/complete", CompleteAsync).RequireAuthorization(EntraWebAuth.Owner);
         return endpoints;
     }
 
@@ -80,9 +80,20 @@ internal static class SetupApi
             return Results.BadRequest(new { error = "Request token is invalid. Reload and retry." });
         if (input.Email is null || input.Password is null || input.Email.Length > 254 || input.Password.Length > 1024)
             return Results.Unauthorized();
-        var email = input.Email.Trim().ToLowerInvariant();
-        var admin = await db.LocalAdmins.SingleOrDefaultAsync(a => a.Email == email && a.IsEnabled
-            && a.LocalPasswordEnabled, ct);
+        var username = input.Email.Trim();
+        LocalAdmin? admin;
+        if (string.Equals(username, "admin", StringComparison.OrdinalIgnoreCase))
+        {
+            var bootstrapAdmins = await db.LocalAdmins.Where(a => a.IsEnabled && a.LocalPasswordEnabled
+                    && a.MustChangePassword).Take(2).ToListAsync(ct);
+            admin = bootstrapAdmins.Count == 1 ? bootstrapAdmins[0] : null;
+        }
+        else
+        {
+            var email = username.ToLowerInvariant();
+            admin = await db.LocalAdmins.SingleOrDefaultAsync(a => a.Email == email && a.IsEnabled
+                && a.LocalPasswordEnabled, ct);
+        }
         if (admin is null)
         {
             LocalAdminCredentials.Verify(input.Password, "pbkdf2-sha512$600000$MTIzNDU2Nzg5MDEyMzQ1Ng==$MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Ng==");
@@ -106,10 +117,14 @@ internal static class SetupApi
             return Results.Unauthorized();
         var email = input.Email?.Trim().ToLowerInvariant() ?? "";
         var password = input.Password ?? "";
+        if (!string.Equals(password, input.ConfirmPassword, StringComparison.Ordinal))
+            return Results.BadRequest(new { error = "The new passwords do not match." });
         if (!System.Net.Mail.MailAddress.TryCreate(email, out _) || password.Length is < 14 or > 1024
             || !password.Any(char.IsUpper) || !password.Any(char.IsLower) || !password.Any(char.IsDigit)
             || !password.Any(c => !char.IsLetterOrDigit(c)))
             return Results.BadRequest(new { error = "Use a valid email and a password with at least 14 characters, including upper and lower case letters, a number, and a symbol." });
+        if (await db.LocalAdmins.AnyAsync(a => a.Id != admin.Id && a.Email == email, ct))
+            return Results.Conflict(new { error = "That email is already assigned to another account." });
         if (!admin.MustChangePassword && (input.CurrentPassword is null
             || !LocalAdminCredentials.Verify(input.CurrentPassword, admin.PasswordHash)))
             return Results.BadRequest(new { error = "Current password is incorrect." });
@@ -459,6 +474,6 @@ internal static class SetupApi
     }
 
     private sealed record LoginInput(string? Email, string? Password);
-    private sealed record CredentialsInput(string? Email, string? CurrentPassword, string? Password);
+    private sealed record CredentialsInput(string? Email, string? CurrentPassword, string? Password, string? ConfirmPassword);
     private sealed record CompleteInput(string TenantId, string ClientId);
 }

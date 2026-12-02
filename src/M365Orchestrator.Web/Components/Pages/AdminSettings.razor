@@ -1,10 +1,10 @@
 @page "/admin/settings"
-@attribute [Authorize(Policy = EntraWebAuth.Operator)]
-<PageTitle>Operator settings · M365 Orchestrator</PageTitle>
-<PortalHeader Current="operator" />
+@attribute [Authorize(Policy = EntraWebAuth.Owner)]
+<PageTitle>Admin settings · M365 Orchestrator</PageTitle>
+<PortalHeader Current="settings" />
 
 <main id="main" class="landing setup" tabindex="-1">
-    <h1>Operator settings</h1>
+    <h1>Admin settings</h1>
     <p>Manage certificates, notifications, and evaluation safeguards. Sensitive values are encrypted in the database.</p>
     <div id="settings-error" class="notice error" role="alert" hidden></div>
     <div id="settings-status" class="notice" role="status" hidden></div>
@@ -52,5 +52,4 @@
         </div>
         <div class="actions"><button type="submit" class="primary">Save evaluation settings</button></div>
     </form>
-    <p class="quiet">For external customer onboarding, complete Microsoft Publisher Verification with a verified custom domain.</p>
 </main>

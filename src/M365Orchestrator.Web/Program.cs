@@ -59,12 +59,14 @@ app.UseForwardedHeaders();
 app.UseRateLimiter();
 app.Use(async (context, next) =>
 {
-    if ((context.Request.Path.Value is "/" or "/admin" or "/onboarding" or "/request")
-        && !await RuntimeSettings.GetBooleanAsync(
-            context.RequestServices.GetRequiredService<OrchestratorDb>(), "setup_completed", context.RequestAborted))
+    if (context.Request.Path.Value is "/" or "/admin" or "/admin/settings" or "/onboarding" or "/request")
     {
-        context.Response.Redirect("/setup");
-        return;
+        var db = context.RequestServices.GetRequiredService<OrchestratorDb>();
+        if (await db.LocalAdmins.AnyAsync(a => a.IsEnabled && a.MustChangePassword, context.RequestAborted))
+        {
+            context.Response.Redirect("/setup");
+            return;
+        }
     }
     await next();
 });
@@ -89,6 +91,10 @@ app.MapEntraAuth();
 app.MapSetupApi();
 app.MapPortalApi();
 app.MapWorkspaceRequests();
+app.MapGet("/onboarding", () => Results.LocalRedirect("/admin"))
+    .RequireAuthorization(EntraWebAuth.Owner);
+app.MapGet("/request", () => Results.LocalRedirect("/admin#workspaces"))
+    .RequireAuthorization(EntraWebAuth.Owner);
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 await app.RunAsync();
 

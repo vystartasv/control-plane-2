@@ -16,7 +16,7 @@ The [implementation plans](docs/m365-orchestrator-plans/00-ARCHITECTURE-OVERVIEW
    | Microsoft Graph | `Sites.FullControl.All`, `Directory.Read.All` |
 
    SharePoint Online uses the role on its own resource for App Catalog writes. [Microsoft App Catalog permissions guidance](https://learn.microsoft.com/en-us/sharepoint/dev/spfx/tenant-app-catalog-app-only-permissions)
-4. Customer sign-in requires a `CustomerAdmin` app role, Global Administrator, or SharePoint Administrator. For directory role authorization the ID token must carry `wids`. The first operator is bootstrapped locally and can link an Entra identity in `/setup`; optional `OperatorAuth__AllowedObjectIds__N` and `OperatorAuth__AllowedGroupIds__N` environment entries remain supported.
+4. The initial release uses one Owner admin workspace. The first Owner signs in locally; customer self-service and customer roles are not enabled in this release. Optional `OperatorAuth__AllowedObjectIds__N` and `OperatorAuth__AllowedGroupIds__N` environment entries can grant additional operator access.
 
 ## Run on Linux
 
@@ -28,7 +28,7 @@ docker compose logs migrator
 docker compose logs web
 ```
 
-The first web startup creates a random PostgreSQL password in a private Docker volume and a local bootstrap operator. The one-time operator password appears in the web logs. Open `http://localhost:8080/setup`, sign in, change the bootstrap credentials, generate a certificate, and follow the Entra registration and permission checklist. The wizard tests token acquisition before completing setup. `GET /healthz` checks the web host's PostgreSQL connection.
+The first web startup creates a random PostgreSQL password in a private Docker volume and one local bootstrap account. Its one-time password appears in the web logs. Open `http://localhost:8080/setup`, sign in as `admin`, and immediately create the Owner account with your email and a new password. That step is required before the admin workspace opens; the bootstrap login then stops working. Connect Microsoft 365 later from setup when you are ready. `GET /healthz` checks the web host's PostgreSQL connection.
 
 To use a public hostname, set `PUBLIC_DOMAIN` in `.env`, point its DNS to this host, and allow inbound TCP 80 and 443. Caddy obtains and renews the HTTPS certificate. `.env.example` contains optional overrides; do not put a real private key or password in it. Compose applies EF Core migrations through its migrator service before starting the web and worker processes.
 
@@ -52,15 +52,15 @@ To test a restore, list snapshots with `docker compose --profile backup exec bac
 
 ## Operate
 
-- Open `/onboarding` as a customer admin, connect the tenant, then check the discovery job for the app catalog, permissions, and themes.
+- Open `/admin` for the single admin workspace. Connect Microsoft 365 in setup, then check the discovery job for the app catalog, permissions, and themes.
 - Save a manifest and run **Plan** to inspect changes. Customer revisions require operator approval before reconciliation. A newer manifest revision supersedes any queued work for the old hash.
 - In `/admin`, upload the `.sppkg`, review the requested API permissions, and approve gated packages. The allowed Graph scope list in `/admin/settings` permits designated scopes at upload and deployment time. If the allowlist is empty, every Graph request requires approval. The gate controls orchestrator deployment. Tenant consent for the package's requested APIs is managed in Microsoft 365.
 - The `client-portal` starter uses the branded Application Customizer in `m365-brand-header`. Build it with `cd m365-brand-header && npm ci && npm run build`, then upload `sharepoint/solution/m-365-brand-header.sppkg` in `/admin` and deploy it to the connected tenant's App Catalog before reconciling client portal requests.
 - Assign an approved workspace to `canary` to enable a rollout. A tenant appears in its earliest assigned ring. The worker waits for that ring's jobs to finish and pauses before the next ring when failures exceed the configured threshold. Retry the failed deployments before retrying the rollout.
 - Scheduled drift scans run daily. `Scheduler__AutoRemediate=true` enables reconciliation of approved manifests when drift is detected. An approved `archiveOnExpiry` policy moves the site to read-only at its review date. Existing `NoAccess` stays in effect.
 - Webhooks require an exact HTTPS URL in the operator's `Notifications__AllowedWebhookUrls__N` setting. Include the same URL in the manifest. Delivery sends an idempotency key. Webhooks are retried as separate jobs.
-- Operators can manage webhook/SMTP delivery and allowlists in `/admin/settings`; customer administrators manage their tenant's approver addresses in `/onboarding`. Notification settings are encrypted in PostgreSQL when marked secret and reload before each worker job.
-- Tenant governance reports are available as HTML and PDF from the customer portal.
+- The Owner manages webhook/SMTP delivery, allowlists, and tenant governance from the admin workspace and `/admin/settings`. Notification settings are encrypted in PostgreSQL when marked secret and reload before each worker job.
+- Tenant governance reports are available as HTML and PDF in the admin workspace.
 - To set a SharePoint admin-center override for a documented vanity or multi-geo configuration, put the validated URL in the tenant's `metadata_json.spoAdminUrlOverride` and queue a health check.
 
 The [manifest example](docs/m365-orchestrator-plans/02-DATA-MODEL-AND-MANIFEST-SCHEMA.md) includes optional settings and placeholder IDs. Substitute tenant-specific IDs and omit unused sections. New sites require a named owner. `TeamSite` creates a SharePoint team site without a Microsoft 365 group. Use `Unlock` explicitly when a locked site's content must be updated. Reconciliation adds and updates managed items and preserves user-authored page content and existing files. Existing drafts and checkouts block managed page changes.

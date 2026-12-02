@@ -5,25 +5,30 @@
 
 <main id="main" class="landing setup" tabindex="-1">
     <h1>First-time setup</h1>
-    <p>Secure the operator account, create an Entra application certificate, and connect your application.</p>
+    <p>Create the Owner account first. Connect Microsoft 365 whenever you’re ready.</p>
     <div id="setup-error" class="notice error" role="alert" hidden></div>
     <div id="setup-status" class="notice" role="status" hidden></div>
     <p id="entra-signin" hidden><a class="button" href="/auth/signin">Sign in with Microsoft Entra</a></p>
 
     <section id="setup-login" class="editor">
-        <h2>Step 1 · Operator account</h2>
+        <h2>First login</h2>
+        <p>Sign in once with username <strong>admin</strong> and this installation’s one-time password. You’ll create the Owner account next.</p>
         <form id="bootstrap-login-form">
-            <label>Email<input name="email" type="email" autocomplete="username" required /></label>
-            <label>Password<input name="password" type="password" autocomplete="current-password" required /></label>
+            <label>Username<input name="email" type="text" autocomplete="username" value="admin" required /></label>
+            <label>One-time password<input name="password" type="password" autocomplete="current-password" required /></label>
             <button class="primary" type="submit">Sign in</button>
         </form>
         <form id="credentials-form" hidden>
-            <p>Choose a new operator email and strong password before continuing.</p>
-            <label>New email<input name="email" type="email" autocomplete="email" required /></label>
-            <label>Current password (if changing credentials later)<input name="currentPassword" type="password" autocomplete="current-password" /></label>
+            <h3>Create the Owner account</h3>
+            <p>This is required before opening the admin workspace. Your work email becomes the Owner login.</p>
+            <label>Owner email<input name="email" type="email" autocomplete="email" required /></label>
+            <label id="current-password-field">Current password<input name="currentPassword" type="password" autocomplete="current-password" /></label>
             <label>New password<input name="password" type="password" autocomplete="new-password" minlength="14" required /></label>
-            <button class="primary" type="submit">Save operator credentials</button>
+            <label>Confirm new password<input name="confirmPassword" type="password" autocomplete="new-password" minlength="14" required /></label>
+            <button class="primary" type="submit">Create Owner account</button>
         </form>
+        <p id="owner-ready" class="notice" role="status" hidden>Your Owner account is ready. Microsoft 365 connection and other settings can be completed later.</p>
+        <p><a id="open-admin-workspace" class="button primary" href="/admin" hidden>Open admin workspace</a></p>
         <form id="link-entra-form" method="post" action="/api/v1/setup/link-entra" hidden>
             <input type="hidden" name="__RequestVerificationToken" />
             <p>Link your Microsoft account so you can use Entra sign-in as an operator.</p>
@@ -36,7 +41,7 @@
     </section>
 
     <section id="setup-certificate" class="editor" hidden>
-        <h2>Step 2 · Entra application certificate</h2>
+        <h2>Connect Microsoft 365 (optional)</h2>
         <p>Generate a two-year RSA certificate, then upload the downloaded public certificate to your Entra app registration.</p>
         <button id="generate-certificate" class="primary" type="button">Generate app certificate</button>
         <p id="certificate-details" aria-live="polite"></p>
