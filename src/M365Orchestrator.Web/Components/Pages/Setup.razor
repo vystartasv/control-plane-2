@@ -1,0 +1,64 @@
+@page "/setup"
+@attribute [AllowAnonymous]
+<PageTitle>First-time setup · M365 Orchestrator</PageTitle>
+<PortalHeader />
+
+<main id="main" class="landing setup" tabindex="-1">
+    <h1>First-time setup</h1>
+    <p>Secure the operator account, create an Entra application certificate, and connect your application.</p>
+    <div id="setup-error" class="notice error" role="alert" hidden></div>
+    <div id="setup-status" class="notice" role="status" hidden></div>
+    <p id="entra-signin" hidden><a class="button" href="/auth/signin">Sign in with Microsoft Entra</a></p>
+
+    <section id="setup-login" class="editor">
+        <h2>Step 1 · Operator account</h2>
+        <form id="bootstrap-login-form">
+            <label>Email<input name="email" type="email" autocomplete="username" required /></label>
+            <label>Password<input name="password" type="password" autocomplete="current-password" required /></label>
+            <button class="primary" type="submit">Sign in</button>
+        </form>
+        <form id="credentials-form" hidden>
+            <p>Choose a new operator email and strong password before continuing.</p>
+            <label>New email<input name="email" type="email" autocomplete="email" required /></label>
+            <label>Current password (if changing credentials later)<input name="currentPassword" type="password" autocomplete="current-password" /></label>
+            <label>New password<input name="password" type="password" autocomplete="new-password" minlength="14" required /></label>
+            <button class="primary" type="submit">Save operator credentials</button>
+        </form>
+        <form id="link-entra-form" method="post" action="/api/v1/setup/link-entra" hidden>
+            <input type="hidden" name="__RequestVerificationToken" />
+            <p>Link your Microsoft account so you can use Entra sign-in as an operator.</p>
+            <button type="submit">Link Microsoft Entra account</button>
+        </form>
+        <form id="disable-password-form" hidden>
+            <p>Microsoft sign-in is linked and verified. You can disable local password sign-in.</p>
+            <button type="submit">Disable local password sign-in</button>
+        </form>
+    </section>
+
+    <section id="setup-certificate" class="editor" hidden>
+        <h2>Step 2 · Entra application certificate</h2>
+        <p>Generate a two-year RSA certificate, then upload the downloaded public certificate to your Entra app registration.</p>
+        <button id="generate-certificate" class="primary" type="button">Generate app certificate</button>
+        <p id="certificate-details" aria-live="polite"></p>
+        <a id="download-certificate" class="button" href="/api/v1/setup/cert.cer" hidden>Download M365Orchestrator.cer</a>
+        <form id="upload-certificate-form" class="editor">
+            <h3>Use an existing certificate</h3>
+            <label>PKCS#12 certificate (.pfx)<input name="certificate" type="file" accept=".pfx,application/x-pkcs12" required /></label>
+            <label>PFX password<input name="password" type="password" autocomplete="current-password" required /></label>
+            <button type="submit">Upload and protect certificate</button>
+        </form>
+    </section>
+
+    <section id="setup-connect" class="editor" hidden>
+        <h2>Step 3 · Connect Microsoft Entra</h2>
+        <ol>
+            <li><a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade" target="_blank" rel="noreferrer">Register a multi-tenant application</a> and add the <code>/signin-oidc</code> and <code>/auth/consent/callback</code> redirect URIs for this host.</li>
+            <li>Upload the certificate from Step 2 and grant SharePoint <code>Sites.FullControl.All</code> and <code>SharePointTenantSettings.ReadWrite.All</code>, plus Graph <code>Sites.FullControl.All</code> and <code>Directory.Read.All</code>.</li>
+        </ol>
+        <form id="complete-setup-form">
+            <label>Home Entra tenant ID<input name="tenantId" autocomplete="off" required /></label>
+            <label>Application (client) ID<input name="clientId" autocomplete="off" required /></label>
+            <button class="primary" type="submit">Test and complete setup</button>
+        </form>
+    </section>
+</main>

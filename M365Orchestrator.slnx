@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/M365Orchestrator.Domain/M365Orchestrator.Domain.csproj" />
+    <Project Path="src/M365Orchestrator.Infrastructure/M365Orchestrator.Infrastructure.csproj" />
+    <Project Path="src/M365Orchestrator.Web/M365Orchestrator.Web.csproj" />
+    <Project Path="src/M365Orchestrator.Worker/M365Orchestrator.Worker.csproj" />
+    <Project Path="src/M365Orchestrator.Workloads.SharePoint/M365Orchestrator.Workloads.SharePoint.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/M365Orchestrator.Tests/M365Orchestrator.Tests.csproj" />
+  </Folder>
+</Solution>

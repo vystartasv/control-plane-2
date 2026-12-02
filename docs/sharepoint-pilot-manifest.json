@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "1.0",
+  "workloadType": "sharepoint",
+  "siteUrl": "https://example.sharepoint.com/sites/m365-orchestrator-pilot",
+  "siteAlias": "m365-orchestrator-pilot",
+  "title": "M365 Orchestrator pilot",
+  "template": "CommunicationSite",
+  "lcid": 1033,
+  "accessControl": {
+    "owners": [
+      { "upnOrEntraId": "pilot-owner@example.com", "principalType": "User" }
+    ]
+  },
+  "packages": [
+    { "solutionId": "394b1638-93fa-488a-9f96-1735f5b96f2c", "minVersion": "1.0.0.0", "installOnSite": true }
+  ],
+  "libraries": [
+    {
+      "title": "Pilot documents",
+      "urlSegment": "PilotDocuments",
+      "template": "DocumentLibrary",
+      "enableVersioning": true,
+      "folders": ["PilotFolder"]
+    }
+  ],
+  "pages": [
+    {
+      "pageName": "Pilot.aspx",
+      "layoutType": "Article",
+      "sections": [
+        {
+          "sectionKey": "pilot",
+          "zoneTemplate": "OneColumn",
+          "webParts": [
+            {
+              "instanceKey": "pilot-webpart",
+              "webPartId": "b99ef00a-8fbb-4951-b4bf-5eac113808b8",
+              "title": "PnPTestAlm",
+              "properties": { "description": "M365 Orchestrator pilot" }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

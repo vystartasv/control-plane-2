@@ -1,0 +1,187 @@
+<PageTitle>@Title · M365 Orchestrator</PageTitle>
+<PortalHeader Current="@(Operator ? "operator" : "customer")" />
+
+<div class="portal" data-portal data-operator="@Operator.ToString().ToLowerInvariant()">
+    <aside class="sidebar">
+        <nav aria-label="Page sections">
+            <a href="#tenants">@(Operator ? "Tenants" : "Tenant connection")</a>
+            <a href="#workspaces">Workspaces</a>
+            @if (Operator)
+            {
+                <a href="#packages">SPFx packages</a>
+            }
+            <a href="#jobs">Jobs</a>
+            <a href="#audit">Audit log</a>
+        </nav>
+    </aside>
+
+    <main id="main" class="portal-main" tabindex="-1">
+        <div class="page-heading">
+            <div>
+                <h1>@Title</h1>
+                <p>@(Operator ? "Manage tenants, approvals, and staged SharePoint deployments." : "Connect your tenant and manage SharePoint workspace requests.")</p>
+            </div>
+            <button type="button" data-action="refresh">Refresh data</button>
+        </div>
+        <div class="notice" id="portal-status" role="status" hidden></div>
+        <div class="notice error" id="portal-error" role="alert" hidden></div>
+        <noscript><p class="notice error">Enable JavaScript to view tenant data and submit changes.</p></noscript>
+
+        <section id="tenants">
+            <div class="section-heading">
+                <h2>@(Operator ? "Tenant health" : "Tenant connection")</h2>
+                @if (!Operator)
+                {
+                    <a class="button primary" id="connect-link" href="/auth/consent/start" hidden>Connect Microsoft 365 tenant</a>
+                }
+            </div>
+            @if (Operator)
+            {
+                <label class="scope-field">Tenant filter
+                    <select id="tenant-filter">
+                        <option value="">All tenants</option>
+                    </select>
+                </label>
+            }
+            <div id="tenant-results" aria-busy="true"><p class="empty">Loading tenant health…</p></div>
+            @if (!Operator)
+            {
+                <details class="editor" id="approvers-editor">
+                    <summary>Workspace request approvers</summary>
+                    <form id="approvers-form">
+                        <p>Customer administrators can configure up to 20 addresses. Add them to the operator's email allowlist before SMTP notifications can be delivered.</p>
+                        <label>Approver email addresses<textarea name="emails" rows="4" placeholder="approver@example.com (one per line)"></textarea></label>
+                        <div class="actions"><button type="submit" class="primary">Save approvers</button></div>
+                    </form>
+                </details>
+            }
+        </section>
+
+        <section id="workspaces">
+            <div class="section-heading">
+                <h2>Workspaces</h2>
+                <button type="button" class="primary" data-action="new-manifest" disabled>New manifest</button>
+            </div>
+            <div id="workspace-results" aria-busy="true"><p class="empty">Loading workspaces…</p></div>
+
+            <details id="manifest-editor" class="editor">
+                <summary>Manifest editor</summary>
+                <form id="manifest-form">
+                    <p>Use a SharePoint manifest to describe the desired workspace. Save it before requesting a plan.</p>
+                    <div class="fields">
+                        <label>Tenant<select name="tenantId" class="tenant-select" required></select></label>
+                        @if (Operator)
+                        {
+                            <label>Rollout ring
+                                <select name="ring">
+                                    <option value="canary">Canary</option>
+                                    <option value="wave_1" selected>Wave 1</option>
+                                    <option value="all">All</option>
+                                </select>
+                            </label>
+                        }
+                    </div>
+                    <label>Manifest JSON<textarea id="manifest-json" name="spec" rows="15" spellcheck="false" required></textarea></label>
+                    <div class="actions">
+                        <button type="submit" class="primary" disabled>@(Operator ? "Save manifest" : "Submit manifest for approval")</button>
+                        @if (Operator)
+                        {
+                            <button type="button" data-action="approve-manifest" hidden>Approve saved revision</button>
+                            <button type="button" class="danger" data-action="reject-manifest" hidden>Reject saved revision</button>
+                        }
+                    </div>
+                </form>
+            </details>
+
+            <details id="lifecycle-editor" class="editor" hidden>
+                <summary>Workspace lifecycle</summary>
+                <form id="lifecycle-form">
+                    <p id="lifecycle-target"></p>
+                    <div class="fields">
+                        <label>Lock state
+                            <select name="lockState">
+                                <option value="Unlock">Unlocked</option>
+                                <option value="ReadOnly">Read-only</option>
+                                <option value="NoAccess">No access</option>
+                            </select>
+                        </label>
+                        <label>Review due (UTC)<input type="datetime-local" name="reviewDueAt" step="1" /></label>
+                    </div>
+                    <label class="checkbox"><input type="checkbox" name="archiveOnExpiry" /> Archive on expiry</label>
+                    <div class="actions"><button class="primary" type="submit">Save lifecycle settings</button></div>
+                </form>
+            </details>
+
+            <details id="capture-editor" class="editor" hidden>
+                <summary>Capture a workspace template</summary>
+                <form id="capture-form">
+                    <p>Capture the structure of an existing SharePoint site. Find the reusable manifest in the job result.</p>
+                    <div class="fields">
+                        <label>Tenant<select name="tenantId" class="tenant-select" required></select></label>
+                        <label>Site URL<input name="siteUrl" type="url" required placeholder="https://contoso.sharepoint.com/sites/template" /></label>
+                    </div>
+                    <div class="actions"><button class="primary" type="submit">Queue capture</button></div>
+                </form>
+            </details>
+        </section>
+
+        @if (Operator)
+        {
+            <section id="packages">
+                <div class="section-heading"><h2>SPFx packages</h2></div>
+                <div id="package-results" aria-busy="true"><p class="empty">Loading packages…</p></div>
+                <details id="upload-editor" class="editor">
+                    <summary>Upload an SPFx package</summary>
+                    <form id="upload-form">
+                        <div class="fields">
+                            <label>Tenant for audit record<select name="tenantId" class="tenant-select" data-include-inactive required></select></label>
+                            <label>Package file<input type="file" name="package" accept=".sppkg" required /></label>
+                        </div>
+                        <div class="actions"><button type="submit" class="primary">Upload package</button></div>
+                    </form>
+                </details>
+                <details id="package-editor" class="editor" hidden>
+                    <summary>Package deployment</summary>
+                    <form id="package-form">
+                        <p id="package-target"></p>
+                        <div class="fields">
+                            <label id="package-tenant-label">Tenant<select name="tenantId" class="tenant-select"></select></label>
+                            <label id="rollout-threshold-label" hidden>Failure threshold (%)<input type="number" name="threshold" min="0" max="99.9" step="0.1" value="10" /></label>
+                        </div>
+                        <p id="rollout-description" hidden>Deployment proceeds through Canary, Wave 1, and All. A ring pauses the rollout when its failure rate exceeds the threshold.</p>
+                        <div class="actions"><button type="submit" class="primary" id="package-submit">Queue deployment</button></div>
+                    </form>
+                </details>
+            </section>
+        }
+
+        <section id="jobs">
+            <div class="section-heading">
+                <h2>Jobs</h2>
+                <label class="inline-field">Status
+                    <select id="job-filter">
+                        <option value="">All statuses</option>
+                        <option value="queued">Queued</option>
+                        <option value="running">Running</option>
+                        <option value="succeeded">Succeeded</option>
+                        <option value="failed_retriable">Retry scheduled</option>
+                        <option value="failed_terminal">Failed</option>
+                        <option value="dead_letter">Dead letter</option>
+                    </select>
+                </label>
+            </div>
+            <div id="job-results" aria-busy="true"><p class="empty">Loading jobs…</p></div>
+            <div id="job-detail" aria-live="polite"></div>
+        </section>
+
+        <section id="audit">
+            <div class="section-heading"><h2>Audit log</h2></div>
+            <div id="audit-results" aria-busy="true"><p class="empty">Loading audit records…</p></div>
+        </section>
+    </main>
+</div>
+
+@code {
+    [Parameter] public bool Operator { get; set; }
+    private string Title => Operator ? "Operator console" : "Customer portal";
+}

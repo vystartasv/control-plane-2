@@ -1,0 +1,111 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
+using M365Orchestrator.Domain;
+using M365Orchestrator.Infrastructure;
+
+namespace M365Orchestrator.Web;
+
+internal static class WorkspaceTemplates
+{
+    internal sealed record Template(string Id, string Name, string Summary, bool RequiresApproval,
+        string Prefix, string SiteTemplate, string? Sharing, int ReviewDays, object[] Libraries);
+
+    internal static readonly Template[] All =
+    [
+        new("project-room", "Project Workspace", "Internal project site with starter folders and a 180-day review.",
+            false, "PRJ-", "CommunicationSite", "Disabled", 180,
+            [new { title = "Project Documents", urlSegment = "Project_Documents", template = "DocumentLibrary", enableVersioning = true, folders = new[] { "01_Charter", "02_Design", "03_Deliverables" } }]),
+        new("client-portal", "External Client Room", "Guest-enabled workspace that requires operator approval.",
+            true, "CLIENT-", "CommunicationSite", "ExistingExternalUserSharingOnly", 90,
+            [new { title = "Client Shared", urlSegment = "Client_Shared", template = "DocumentLibrary", enableVersioning = true, folders = Array.Empty<string>() },
+             new { title = "Internal Working", urlSegment = "Internal_Working", template = "DocumentLibrary", enableVersioning = true, folders = Array.Empty<string>() }]),
+        new("department-hub", "Department Landing Hub", "Department communication site with inherited tenant theme.",
+            false, "DEPT-", "CommunicationSite", "Disabled", 365,
+            [new { title = "Department Documents", urlSegment = "Department_Documents", template = "DocumentLibrary", enableVersioning = true, folders = Array.Empty<string>() }]),
+        new("blank-governed", "Standard Governed Site", "Minimal site with owner and lifecycle tracking.",
+            false, "GOV-", "CommunicationSite", "Disabled", 180, [])
+    ];
+
+    internal static async Task SeedAsync(OrchestratorDb db, CancellationToken ct)
+    {
+        foreach (var item in All)
+        {
+            var prototype = BuildPrototype(item);
+            var parameterSchema = JsonSerializer.Serialize(new { prefix = item.Prefix, reviewDays = item.ReviewDays });
+            var manifest = prototype.GetRawText();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO workspace_templates
+                    (tenant_id, workload_type, slug, name, description, category, requires_approval,
+                     parameter_schema_json, manifest_template_json)
+                VALUES (NULL, 'sharepoint', {item.Id}, {item.Name}, {item.Summary}, 'General',
+                    {item.RequiresApproval}, CAST({parameterSchema} AS jsonb), CAST({manifest} AS jsonb))
+                ON CONFLICT (slug) WHERE tenant_id IS NULL DO NOTHING
+                """, ct);
+        }
+    }
+
+    internal static JsonElement Build(WorkspaceTemplate template, Tenant tenant, WorkspaceRequestInput input)
+    {
+        var manifest = JsonNode.Parse(template.ManifestTemplateJson)!.AsObject();
+        manifest["siteUrl"] = $"{tenant.SpoRootUrl.TrimEnd('/')}/sites/{input.Alias}";
+        manifest["siteAlias"] = input.Alias;
+        manifest["title"] = input.Title.Trim();
+        if (manifest["lifecycle"] is JsonObject lifecycle)
+            lifecycle["reviewDueAt"] = DateTimeOffset.UtcNow.AddDays(ReviewDays(template)).ToString("O");
+        if (manifest["accessControl"] is JsonObject access)
+            access["owners"] = JsonSerializer.SerializeToNode(new[] { input.Owner, input.BackupOwner }
+                .Where(owner => !string.IsNullOrWhiteSpace(owner))
+                .Select(owner => new { upnOrEntraId = owner!.Trim(), principalType = "User" }));
+        if (Guid.TryParse(input.HubSiteId, out var hubId) && hubId != Guid.Empty)
+            manifest["hub"] = JsonSerializer.SerializeToNode(new { hubSiteId = hubId, action = "Join" });
+        if (input.ThemeName is { Length: > 0 } themeName
+            && (input.ThemeMode is "tenantExisting" or "siteBuiltIn"))
+            manifest["theme"] = JsonSerializer.SerializeToNode(new { mode = input.ThemeMode, name = themeName });
+        return JsonSerializer.SerializeToElement(manifest);
+    }
+
+    internal static int ReviewDays(WorkspaceTemplate template)
+    {
+        try
+        {
+            using var schema = JsonDocument.Parse(template.ParameterSchemaJson);
+            return schema.RootElement.TryGetProperty("reviewDays", out var days) && days.TryGetInt32(out var value)
+                ? Math.Clamp(value, 1, 3650) : 180;
+        }
+        catch (JsonException) { return 180; }
+    }
+
+    internal static string Prefix(WorkspaceTemplate template)
+    {
+        try
+        {
+            using var schema = JsonDocument.Parse(template.ParameterSchemaJson);
+            return schema.RootElement.TryGetProperty("prefix", out var prefix) && prefix.ValueKind == JsonValueKind.String
+                ? prefix.GetString() ?? "" : "";
+        }
+        catch (JsonException) { return ""; }
+    }
+
+    private static JsonElement BuildPrototype(Template template)
+    {
+        var owners = new[]
+        {
+            new { upnOrEntraId = "owner@example.com", principalType = "User" },
+            new { upnOrEntraId = "backup@example.com", principalType = "User" }
+        };
+        return JsonSerializer.SerializeToElement(new
+        {
+            schemaVersion = "1.1", workloadType = "sharepoint",
+            siteUrl = "https://placeholder.sharepoint.com/sites/placeholder", siteAlias = "placeholder",
+            namingPolicy = new { prefix = template.Prefix, autoResolveCollision = true },
+            title = template.Name, template = template.SiteTemplate, lcid = 1033,
+            lifecycle = new { lockState = "Unlock", reviewDueAt = DateTimeOffset.UtcNow.AddDays(template.ReviewDays), archiveOnExpiry = false },
+            accessControl = new { sharingCapability = template.Sharing, owners, enforceMinimumOwners = true, minimumOwners = 2 },
+            theme = new { mode = "inherit" }, libraries = template.Libraries
+        });
+    }
+}
+
+internal sealed record WorkspaceRequestInput(Guid TenantId, string TemplateId, string Title, string Alias,
+    string Owner, string? BackupOwner, string? HubSiteId, string? ThemeMode, string? ThemeName);

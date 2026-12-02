@@ -1,0 +1,10 @@
+.env
+secrets/
+data/
+**/bin/
+**/obj/
+TestResults/
+.vs/
+*.pfx
+*.p12
+*.key

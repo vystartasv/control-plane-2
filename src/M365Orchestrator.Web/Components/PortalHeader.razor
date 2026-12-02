@@ -1,0 +1,23 @@
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="topbar">
+    <div class="topbar-inner">
+        <a class="wordmark" href="/">M365 Orchestrator</a>
+        <nav aria-label="Portals">
+            <a href="/onboarding" aria-current="@(Current == "customer" ? "page" : null)">Customer portal</a>
+            <a href="/admin" aria-current="@(Current == "operator" ? "page" : null)">Operator console</a>
+            @if (Current == "operator")
+            {
+                <a href="/admin/settings">Settings</a>
+            }
+        </nav>
+    </div>
+</header>
+@if (Configuration.GetValue<bool>("DEMO_MODE"))
+{
+    <aside class="notice" role="status">Evaluation instance · Do not use for production data.</aside>
+}
+
+@code {
+    [Inject] private IConfiguration Configuration { get; set; } = default!;
+    [Parameter] public string? Current { get; set; }
+}

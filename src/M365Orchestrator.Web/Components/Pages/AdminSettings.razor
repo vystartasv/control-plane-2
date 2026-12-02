@@ -1,0 +1,56 @@
+@page "/admin/settings"
+@attribute [Authorize(Policy = EntraWebAuth.Operator)]
+<PageTitle>Operator settings · M365 Orchestrator</PageTitle>
+<PortalHeader Current="operator" />
+
+<main id="main" class="landing setup" tabindex="-1">
+    <h1>Operator settings</h1>
+    <p>Manage certificates, notifications, and evaluation safeguards. Sensitive values are encrypted in the database.</p>
+    <div id="settings-error" class="notice error" role="alert" hidden></div>
+    <div id="settings-status" class="notice" role="status" hidden></div>
+    <section class="editor">
+        <h2>Zero-downtime certificate rotation</h2>
+        <p>Generate a secondary certificate, upload its public half to Entra, activate and verify it, then retire the old primary certificate.</p>
+        <p id="active-certificate" aria-live="polite">Loading certificate status…</p>
+        <button id="generate-secondary" class="primary" type="button">Generate secondary certificate</button>
+        <p id="secondary-details" aria-live="polite"></p>
+        <p><a id="download-secondary" class="button" href="/api/v1/setup/secondary.cer" hidden>Download secondary .cer</a></p>
+        <div class="actions">
+            <button id="activate-secondary" type="button">Activate secondary slot</button>
+            <button id="activate-primary" type="button">Reactivate primary slot</button>
+            <button id="retire-primary" class="danger" type="button">Retire primary certificate</button>
+        </div>
+    </section>
+    <form id="settings-form" class="editor">
+        <h2>Request notifications</h2>
+        <p>Webhook and email notices are sent only to destinations and recipients explicitly allowlisted here. Restart the worker after saving changes so it reloads notification settings.</p>
+        <label>Allowed HTTPS webhook URLs<textarea name="allowed_webhook_urls" rows="4" placeholder="https://hooks.example.com/... (one URL per line)"></textarea></label>
+        <label>Approver webhook URL<input name="approver_webhook_url" type="url" /></label>
+        <label>Allowed Graph scopes<textarea name="allowed_graph_scopes" rows="4" placeholder="Sites.Read.All (one scope per line)"></textarea></label>
+        <div class="fields">
+            <label>SMTP host<input name="smtp_host" autocomplete="off" /></label>
+            <label>SMTP port<input name="smtp_port" type="number" min="1" max="65535" value="587" /></label>
+            <label>SMTP username<input name="smtp_username" autocomplete="username" /></label>
+            <label>Sender email<input name="smtp_from_address" type="email" /></label>
+            <label>Allowed email recipients<textarea name="allowed_email_recipients" rows="3" placeholder="approver@example.com (one per line)"></textarea></label>
+            <label>SMTP password<input name="smtp_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the current password" /></label>
+        </div>
+        <label class="checkbox"><input name="smtp_enable_ssl" type="checkbox" /> Use SMTP TLS</label>
+        <div class="actions">
+            <button type="submit" class="primary">Save notification settings</button>
+            <button id="clear-smtp-password" type="button">Clear saved SMTP password</button>
+        </div>
+    </form>
+    <form id="demo-settings-form" class="editor">
+        <h2>Evaluation mode</h2>
+        <label class="checkbox"><input name="demo_mode" type="checkbox" /> Enable the evaluation banner and demo safeguards</label>
+        <label class="checkbox"><input name="scheduler_auto_remediate" type="checkbox" /> Automatically reconcile approved workspaces when daily drift scans detect changes</label>
+        <div class="fields">
+            <label>Workspaces per demo tenant<input name="demo_workspace_limit" type="number" min="1" max="10000" value="10" /></label>
+            <label>Jobs per tenant per hour<input name="demo_hourly_job_limit" type="number" min="1" max="10000" value="60" /></label>
+            <label>Demo tenant lifetime in hours<input name="demo_ttl_hours" type="number" min="1" max="8760" value="24" /></label>
+        </div>
+        <div class="actions"><button type="submit" class="primary">Save evaluation settings</button></div>
+    </form>
+    <p class="quiet">For external customer onboarding, complete Microsoft Publisher Verification with a verified custom domain.</p>
+</main>

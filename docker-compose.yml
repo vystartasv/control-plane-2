@@ -1,0 +1,186 @@
+name: m365-orchestrator
+
+x-common-environment: &common-environment
+  ConnectionStrings__Postgres: Host=postgres;Database=m365;Username=m365
+  Database__PasswordFile: /run/secrets/postgres_password
+  ConnectionStrings__Redis: redis:6379,abortConnect=false
+  Entra__ClientId: ${ENTRA_CLIENT_ID:-}
+  DEMO_MODE: ${DEMO_MODE:-false}
+  DEMO_TENANT_WORKSPACE_LIMIT: ${DEMO_TENANT_WORKSPACE_LIMIT:-10}
+  DEMO_HOURLY_JOB_LIMIT: ${DEMO_HOURLY_JOB_LIMIT:-60}
+  DEMO_TTL_HOURS: ${DEMO_TTL_HOURS:-24}
+
+services:
+  secret-init:
+    image: alpine:3.21
+    restart: "no"
+    command: ["sh", "-ec", "umask 077; if [ ! -s /credentials/postgres_password ]; then if [ -f /legacy-secrets/postgres_password ]; then cp /legacy-secrets/postgres_password /credentials/postgres_password.tmp; else head -c 48 /dev/urandom | base64 | head -c 64 > /credentials/postgres_password.tmp; fi; mv /credentials/postgres_password.tmp /credentials/postgres_password; fi; chmod 0400 /credentials/postgres_password; chown 1654:1654 /credentials/postgres_password"]
+    volumes:
+      - postgres_credentials:/credentials
+      - ./secrets:/legacy-secrets:ro
+    networks: [backend]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-http://localhost}
+    ports:
+      - "8080:80"
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      frontend:
+        ipv4_address: 172.29.192.2
+    depends_on:
+      web:
+        condition: service_started
+
+  migrator:
+    image: ${M365_IMAGE_PREFIX:-ghcr.io/vystartasv}/m365-orchestrator-worker:${M365_IMAGE_TAG:-latest}
+    build:
+      context: .
+      target: worker
+    command: ["--migrate"]
+    restart: "no"
+    environment: *common-environment
+    volumes:
+      - postgres_credentials:/run/secrets:ro
+    networks: [backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    image: ${M365_IMAGE_PREFIX:-ghcr.io/vystartasv}/m365-orchestrator-web:${M365_IMAGE_TAG:-latest}
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    environment:
+      <<: *common-environment
+      ASPNETCORE_HTTP_PORTS: 8080
+      AllowedHosts: ${PUBLIC_DOMAIN:-*}
+      Proxy__Address: 172.29.192.2
+      Entra__PublicOrigin: ${ENTRA_PUBLIC_ORIGIN:-}
+      OperatorAuth__HomeTenantId: ${ENTRA_HOME_TENANT_ID:-}
+      OperatorAuth__AllowedObjectIds__0: ${OPERATOR_OBJECT_ID:-}
+      DataProtection__KeyDirectory: /data/keys
+      Entra__CertificateDirectory: /data/certs
+      Entra__ActiveCertificateSlotFile: /data/certs/active-slot
+    volumes:
+      - ./secrets/entra:/run/entra:ro
+      - postgres_credentials:/run/secrets:ro
+      - packages:/data/sppkg_store
+      - web_keys:/data/keys
+      - certificates:/data/certs
+    networks: [frontend, backend, outbound]
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  worker:
+    image: ${M365_IMAGE_PREFIX:-ghcr.io/vystartasv}/m365-orchestrator-worker:${M365_IMAGE_TAG:-latest}
+    build:
+      context: .
+      target: worker
+    restart: unless-stopped
+    environment:
+      <<: *common-environment
+      Entra__CertificateDirectory: /data/certs
+      Entra__ActiveCertificateSlotFile: /data/certs/active-slot
+    volumes:
+      - ./secrets/entra:/run/entra:ro
+      - postgres_credentials:/run/secrets:ro
+      - packages:/data/sppkg_store:ro
+      - web_keys:/data/keys:ro
+      - certificates:/data/certs
+    networks: [backend, outbound]
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: m365
+      POSTGRES_USER: m365
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    volumes:
+      - postgres_credentials:/run/secrets:ro
+      - postgres_data:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U m365 -d m365"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      secret-init:
+        condition: service_completed_successfully
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backup:
+    profiles: [backup]
+    build:
+      context: .
+      target: backup
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: m365
+      PGDATABASE: m365
+      RESTIC_REPOSITORY: ${BACKUP_REPOSITORY:-}
+      RESTIC_PASSWORD_FILE: /run/restic/restic_password
+    env_file:
+      - path: ./secrets/backup.env
+        required: false
+    volumes:
+      - packages:/data/sppkg_store:ro
+      - postgres_credentials:/run/secrets:ro
+      - ${RESTIC_PASSWORD_FILE:-./secrets/restic_password}:/run/restic/restic_password:ro
+    tmpfs:
+      - /backup:mode=0700
+    networks: [backend, outbound]
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+
+networks:
+  frontend:
+    ipam:
+      config:
+        - subnet: 172.29.192.0/28
+          ip_range: 172.29.192.8/29
+  backend:
+    internal: true
+  outbound: {}
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}
+  postgres_data: {}
+  packages: {}
+  web_keys: {}
+  certificates: {}
+  postgres_credentials: {}

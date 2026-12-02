@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="M365Orchestrator.Tests" />
+    <ProjectReference Include="../M365Orchestrator.Infrastructure/M365Orchestrator.Infrastructure.csproj" />
+    <ProjectReference Include="../M365Orchestrator.Workloads.SharePoint/M365Orchestrator.Workloads.SharePoint.csproj" />
+  </ItemGroup>
+</Project>
