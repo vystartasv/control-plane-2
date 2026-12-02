@@ -43,4 +43,16 @@ This status follows the supplied v6 specification pack and describes the impleme
 
 ## Release verification
 
-The v6 migration adds settings, local-admin, template, and governance schema. Its `Up` path is additive and has been applied only to local test/Compose databases. No production migration, tenant write, backup, public repository change, or image publication is recorded here. Release requires a verified target and recording the exact source SHA, image digest, migration result, and deployed health checks.
+The v6 migration adds settings, local-admin, template, and governance schema. Its `Up` path is additive and has been applied only to local test/Compose databases.
+
+| Release evidence | Result |
+| --- | --- |
+| Source tag | [`v6.0.0`](https://github.com/vystartasv/control-plane-2/releases/tag/v6.0.0) points to `9d0a5e4919ad775d32e95db232f4e14ac397cd27`. |
+| Repository and license | Public GitHub repository; GitHub license API reports MIT. |
+| CI | [Release workflow](https://github.com/vystartasv/control-plane-2/actions/runs/46779887688) passed build, tests, and image publication for that source SHA. |
+| Web image | `ghcr.io/vystartasv/m365-orchestrator-web:v6.0.0`, index digest `sha256:3f7a78ab470af8155bf97d975407feac83201ba453d289636d7742c06d0364ac`. |
+| Worker image | `ghcr.io/vystartasv/m365-orchestrator-worker:v6.0.0`, index digest `sha256:2000559db9147c49254d205aeb392d2f8286a583a6aaadca0075f0a8f97b318f`. |
+| Platforms and smoke | Both images publish `linux/amd64` and `linux/arm64`. The published arm64 images were pulled and started with Compose; `/healthz`, `/setup`, and `/metrics` returned HTTP 200. |
+| Production deployment | No production migration, M365 tenant write, or backup has been performed. The existing VPS routes its current hostnames through Nginx, and no M365 hostname/DNS record or tenant application is configured for this service. |
+
+Production deployment remains gated on the owner identifying the public HTTPS hostname and the Entra tenant/application registration to connect. The existing VPS Nginx already owns ports 80 and 443, so Compose Caddy cannot bind those ports directly.
