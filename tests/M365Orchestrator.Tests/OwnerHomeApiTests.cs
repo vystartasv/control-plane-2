@@ -37,6 +37,15 @@ public sealed class OwnerHomeApiTests
             await using (var db = new OrchestratorDb(new DbContextOptionsBuilder<OrchestratorDb>().UseNpgsql(builder.ConnectionString).Options))
             {
                 await db.Database.MigrateAsync();
+            }
+
+            await using var factory = new OwnerHomePortal(builder.ConnectionString);
+            using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+            var empty = await client.GetFromJsonAsync<OwnerHomeResponse>("/api/v1/owner-home");
+            Assert.Empty(empty!.Tenants);
+
+            await using (var db = new OrchestratorDb(new DbContextOptionsBuilder<OrchestratorDb>().UseNpgsql(builder.ConnectionString).Options))
+            {
                 db.Tenants.AddRange(tenant, other);
                 db.Manifests.AddRange(
                     new WorkspaceManifest { TenantId = tenant.Id, TargetResourceUri = "https://example.invalid/sites/one", ApprovalStatus = "pending_approval", LastDriftStatus = "drifted", AttestationStatus = "overdue", ReviewDueAt = now.AddDays(30) },
@@ -51,8 +60,6 @@ public sealed class OwnerHomeApiTests
                 await db.SaveChangesAsync();
             }
 
-            await using var factory = new OwnerHomePortal(builder.ConnectionString);
-            using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
             var result = await client.GetFromJsonAsync<OwnerHomeResponse>("/api/v1/owner-home");
             Assert.Equal(2, result!.Tenants.Length);
             var summary = Assert.Single(result.Tenants, item => item.TenantId == tenant.Id);
@@ -73,16 +80,6 @@ public sealed class OwnerHomeApiTests
             using var denied = await nonOwner.GetAsync("/api/v1/owner-home");
             Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
 
-            await using (var services = factory.Services.CreateAsyncScope())
-            {
-                var db = services.ServiceProvider.GetRequiredService<OrchestratorDb>();
-                await db.AuditLogs.ExecuteDeleteAsync();
-                await db.Jobs.ExecuteDeleteAsync();
-                await db.Manifests.ExecuteDeleteAsync();
-                await db.Tenants.ExecuteDeleteAsync();
-            }
-            var empty = await client.GetFromJsonAsync<OwnerHomeResponse>("/api/v1/owner-home");
-            Assert.Empty(empty!.Tenants);
         }
         finally
         {

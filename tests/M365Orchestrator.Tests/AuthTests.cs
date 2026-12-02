@@ -271,7 +271,14 @@ public sealed class AuthTests
             var keyId = ReadKeyId(Uri.UnescapeDataString(field["client_assertion=".Length..]));
             return new(HttpStatusCode.OK)
             {
-                Content = System.Net.Http.Json.JsonContent.Create(new { token_type = "Bearer", access_token = keyId, expires_in = 3600 })
+                Content = System.Net.Http.Json.JsonContent.Create(new
+                {
+                    token_type = "Bearer",
+                    scope = "https://graph.microsoft.com/.default",
+                    access_token = keyId,
+                    expires_in = 3600,
+                    ext_expires_in = 3600
+                })
             };
         }
     }

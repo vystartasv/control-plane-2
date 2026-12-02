@@ -67,7 +67,9 @@ public sealed class BaselineOperationsApiTests
             ]));
             Assert.Equal(HttpStatusCode.OK, prepareResponse.StatusCode);
             var prepared = await prepareResponse.Content.ReadFromJsonAsync<PrepareResponse>();
-            Assert.Equal("pending_approval", Assert.Single(prepared!.Tenants).ApprovalStatus);
+            var preparedTenant = Assert.Single(prepared!.Tenants);
+            Assert.True(preparedTenant.IsValid, preparedTenant.Error);
+            Assert.Equal("pending_approval", preparedTenant.Prepared!.ApprovalStatus);
 
             await using var verify = new OrchestratorDb(new DbContextOptionsBuilder<OrchestratorDb>().UseNpgsql(builder.ConnectionString).Options);
             var manifest = await verify.Manifests.SingleAsync(m => m.TenantId == managedTenant.Id);
@@ -88,7 +90,8 @@ public sealed class BaselineOperationsApiTests
     private sealed record SessionResponse(string RequestToken);
     private sealed record PreviewResponse(PreviewTenant[] Tenants);
     private sealed record PreviewTenant(Guid TenantId, bool IsValid, string[] Errors);
-    private sealed record PrepareResponse(PreparedTenant[] Tenants);
+    private sealed record PrepareResponse(PreparedResult[] Tenants);
+    private sealed record PreparedResult(bool IsValid, PreparedTenant? Prepared, string? Error);
     private sealed record PreparedTenant(Guid TenantId, string ApprovalStatus);
 
     private sealed class BaselinePortal(string postgres, Guid operatorTenant, Guid managedTenant) : WebApplicationFactory<M365Orchestrator.Web.Components.App>
