@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using M365Orchestrator.Domain;
 using M365Orchestrator.Infrastructure;
 using M365Orchestrator.Web.Auth;
@@ -24,7 +25,7 @@ internal static class PortalApi
 
     public static void MapPortalApi(this WebApplication app)
     {
-        var api = app.MapGroup("/api/v1").RequireAuthorization(EntraWebAuth.Owner);
+        var api = app.MapGroup("/api/v1").RequireAuthorization(EntraWebAuth.TenantViewer);
         api.AddEndpointFilter(async (context, next) =>
         {
             var http = context.HttpContext;
@@ -71,42 +72,55 @@ internal static class PortalApi
             {
                 requestToken = antiforgery.GetAndStoreTokens(http).RequestToken,
                 isOperator = (await auth.AuthorizeAsync(http.User, EntraWebAuth.Owner)).Succeeded,
+                canViewTenants = (await auth.AuthorizeAsync(http.User, EntraWebAuth.TenantViewer)).Succeeded,
+                canOperateTenants = (await auth.AuthorizeAsync(http.User, EntraWebAuth.TenantOperator)).Succeeded,
+                canApproveTenants = (await auth.AuthorizeAsync(http.User, EntraWebAuth.TenantApprover)).Succeeded,
                 isCustomerAdmin = (await auth.AuthorizeAsync(http.User, EntraWebAuth.CustomerAdmin)).Succeeded,
                 entraTenantId = EntraWebAuth.GetTenantId(http.User)
             }));
         api.MapGet("/tenants", async (PortalScope scope, CancellationToken ct) =>
         {
             var tenants = scope.Tenants.AsNoTracking().OrderBy(t => t.TenantName);
-            if (scope.IsOperator) return Results.Ok(await tenants.ToListAsync(ct));
-            return Results.Ok(await tenants.Select(t => new
+            var rows = await tenants.ToListAsync(ct);
+            return Results.Ok(rows.Select(t => new
             {
                 t.Id, t.EntraTenantId, t.TenantName, t.DefaultDomain, t.SpoRootUrl, t.SpoAdminUrl, t.AppCatalogUrl,
                 t.ConsentStatus, t.GrantedScopesJson, t.DiscoveredThemesJson, t.DiscoveredLabelsJson,
                 t.DefaultApproversJson, t.IsDemoTenant, t.ExpiresAt, t.LastConsentAt, t.LastHealthCheckAt,
-                t.LastError, t.CreatedAt, t.UpdatedAt
-            }).ToListAsync(ct));
+                t.LastError, t.CreatedAt, t.UpdatedAt, metadataJson = scope.IsOperator ? t.MetadataJson : null,
+                canView = true, canOperate = scope.CanOperate(t.EntraTenantId),
+                canApprove = scope.CanApprove(t.EntraTenantId)
+            }));
         });
-        api.MapPost("/tenants/{id:guid}/health-check", QueueHealthAsync);
+        api.MapPost("/tenants/{id:guid}/health-check", QueueHealthAsync).RequireAuthorization(EntraWebAuth.TenantOperator);
         api.MapPut("/tenants/{id:guid}/approvers", SaveApproversAsync).RequireAuthorization(EntraWebAuth.Owner);
-        api.MapPost("/tenants/{id:guid}/drift-scan", QueueDriftAsync);
-        api.MapPost("/tenants/{id:guid}/capture", CaptureAsync);
+        api.MapPost("/tenants/{id:guid}/drift-scan", QueueDriftAsync).RequireAuthorization(EntraWebAuth.TenantOperator);
+        api.MapPost("/tenants/{id:guid}/capture", CaptureAsync).RequireAuthorization(EntraWebAuth.TenantOperator);
         api.MapGet("/tenants/{id:guid}/governance-report", GovernanceReportAsync);
         api.MapGet("/tenants/{id:guid}/governance-report.pdf", GovernancePdfReportAsync);
-        api.MapGet("/templates", async (PortalScope scope, CancellationToken ct) =>
-            Results.Ok(await scope.Templates.AsNoTracking().OrderBy(t => t.Name)
+        api.MapGet("/templates", async (PortalScope scope, Guid? tenantId, CancellationToken ct) =>
+        {
+            var templates = scope.Templates.AsNoTracking();
+            if (tenantId is Guid selectedTenant)
+            {
+                if (!await scope.Tenants.AnyAsync(t => t.Id == selectedTenant, ct)) return Results.NotFound();
+                templates = templates.Where(t => t.TenantId == null || t.TenantId == selectedTenant);
+            }
+            return Results.Ok(await templates.OrderBy(t => t.Name)
                 .Select(t => new { id = t.Slug, t.Name, summary = t.Description, t.RequiresApproval,
-                    prefix = WorkspaceTemplates.Prefix(t) }).ToListAsync(ct)));
+                    prefix = WorkspaceTemplates.Prefix(t) }).ToListAsync(ct));
+        });
         api.MapPost("/templates", CreateTemplateAsync).RequireAuthorization(EntraWebAuth.Owner);
         api.MapGet("/manifests", async (PortalScope scope, Guid? tenantId, CancellationToken ct) =>
             Results.Ok(await scope.Manifests.AsNoTracking().Where(m => tenantId == null || m.TenantId == tenantId)
                 .OrderByDescending(m => m.UpdatedAt).Take(250).ToListAsync(ct)));
-        api.MapPost("/manifests", SaveManifestAsync);
+        api.MapPost("/manifests", SaveManifestAsync).RequireAuthorization(EntraWebAuth.TenantOperator);
         api.MapPost("/manifests/{id:guid}/plan", (Guid id, PortalScope scope, CancellationToken ct) =>
-            QueueManifestAsync(id, "plan", scope, ct));
+            QueueManifestAsync(id, "plan", scope, ct)).RequireAuthorization(EntraWebAuth.TenantOperator);
         api.MapPost("/manifests/{id:guid}/reconcile", (Guid id, PortalScope scope, CancellationToken ct) =>
-            QueueManifestAsync(id, "apply", scope, ct));
-        api.MapPost("/manifests/{id:guid}/lifecycle", LifecycleAsync);
-        api.MapPost("/manifests/{id:guid}/approval", ApproveManifestAsync).RequireAuthorization(EntraWebAuth.Owner);
+            QueueManifestAsync(id, "apply", scope, ct)).RequireAuthorization(EntraWebAuth.TenantOperator);
+        api.MapPost("/manifests/{id:guid}/lifecycle", LifecycleAsync).RequireAuthorization(EntraWebAuth.TenantOperator);
+        api.MapPost("/manifests/{id:guid}/approval", ApproveManifestAsync).RequireAuthorization(EntraWebAuth.TenantApprover);
 
         api.MapGet("/packages", async (PortalScope scope, CancellationToken ct) =>
             Results.Ok(await scope.Db.Packages.AsNoTracking().OrderByDescending(p => p.CreatedAt)
@@ -132,20 +146,28 @@ internal static class PortalApi
                     j.Attempts, j.LastError, j.ResultJson, j.CreatedAt }).SingleOrDefaultAsync(ct);
             return job is null ? Results.NotFound() : Results.Ok(job);
         });
-        api.MapPost("/jobs/{id:guid}/retry", RetryAsync);
-        api.MapGet("/audit-logs", async (PortalScope scope, Guid? tenantId, Guid? jobId, CancellationToken ct) =>
-            Results.Ok(await scope.AuditLogs.AsNoTracking()
-                .Where(a => (tenantId == null || a.TenantId == tenantId) && (jobId == null || a.JobId == jobId))
-                .OrderByDescending(a => a.CreatedAt).Take(100)
+        api.MapPost("/jobs/{id:guid}/retry", RetryAsync).RequireAuthorization(EntraWebAuth.TenantOperator);
+        api.MapGet("/audit-logs", async (PortalScope scope, Guid? tenantId, Guid? jobId,
+            DateTimeOffset? from, DateTimeOffset? to, CancellationToken ct) =>
+        {
+            if ((from is null) != (to is null) || from is { } start && to is { } end && start >= end)
+                return Results.BadRequest(new { error = "Provide both a start time and an end time, with the end after the start." });
+            var query = scope.AuditLogs.AsNoTracking()
+                .Where(a => (tenantId == null || a.TenantId == tenantId) && (jobId == null || a.JobId == jobId));
+            if (from is { } fromValue) query = query.Where(a => a.CreatedAt >= fromValue);
+            if (to is { } toValue) query = query.Where(a => a.CreatedAt < toValue);
+            return Results.Ok(await query.OrderByDescending(a => a.CreatedAt).Take(100)
                 .Select(a => new
                 {
                     a.Id, a.JobId, a.TenantId, a.WorkspaceManifestId, a.WorkloadType, a.ActorType,
                     ActorId = scope.IsOperator ? a.ActorId : null,
                     a.Step, a.Action, a.TargetRef, a.SpRequestGuid, a.DiffJson, a.CreatedAt
-                }).ToListAsync(ct)));
+                }).ToListAsync(ct));
+        });
+        api.MapGet("/tenants/{id:guid}/audit-export.csv", AuditExportAsync);
 
         app.MapPost("/api/v1/manifests/{id:guid}/attest", AttestAsync)
-            .RequireAuthorization(EntraWebAuth.Owner);
+            .RequireAuthorization(EntraWebAuth.TenantOperator);
     }
 
     private static async Task<IResult> ReadSettingsAsync(OrchestratorDb db, IConfiguration configuration, IDataProtectionProvider protection,
@@ -280,14 +302,24 @@ internal static class PortalApi
 
     public static void MapWorkspaceRequests(this WebApplication app)
     {
-        var requests = app.MapGroup("/api/v1/requests").RequireAuthorization(EntraWebAuth.Owner);
-        requests.MapGet("/context", async (PortalScope scope, CancellationToken ct) =>
+        var requests = app.MapGroup("/api/v1/requests").RequireAuthorization("TenantViewerOrCustomerAdmin");
+        requests.AddEndpointFilter(async (context, next) =>
         {
-            var tenantId = scope.CallerTenantId;
-            if (tenantId is null)
-                return Results.NotFound();
-            var tenant = await scope.Tenants.AsNoTracking().SingleOrDefaultAsync(t =>
-                t.EntraTenantId == tenantId && t.ConsentStatus == "active", ct);
+            var http = context.HttpContext;
+            var auth = http.RequestServices.GetRequiredService<IAuthorizationService>();
+            http.RequestServices.GetRequiredService<PortalScope>().IsOperator =
+                (await auth.AuthorizeAsync(http.User, EntraWebAuth.Owner)).Succeeded;
+            return await next(context);
+        });
+        requests.MapGet("/context", async (Guid? tenantId, PortalScope scope, CancellationToken ct) =>
+        {
+            var tenantQuery = scope.Tenants.AsNoTracking();
+            var tenant = tenantId is Guid selectedTenant
+                ? await tenantQuery.SingleOrDefaultAsync(t => t.Id == selectedTenant && t.ConsentStatus == "active", ct)
+                : scope.CallerTenantId is Guid callerTenant
+                    ? await tenantQuery.SingleOrDefaultAsync(t => t.EntraTenantId == callerTenant
+                        && t.ConsentStatus == "active", ct)
+                    : null;
             return tenant is null ? Results.NotFound() : Results.Ok(new
             {
                 tenant = new { tenant.Id, tenant.EntraTenantId, tenant.TenantName, tenant.DefaultDomain },
@@ -305,13 +337,16 @@ internal static class PortalApi
         });
         requests.MapGet("/token", (HttpContext http, IAntiforgery antiforgery) =>
             Results.Ok(new { requestToken = antiforgery.GetAndStoreTokens(http).RequestToken }));
-        requests.MapGet("/alias/{templateId}/{alias}", async (string templateId, string alias, PortalScope scope,
+        requests.MapGet("/alias/{templateId}/{alias}", async (string templateId, string alias, Guid? tenantId, PortalScope scope,
             WorkloadRegistry workloads, CancellationToken ct) =>
         {
-            var entraTenantId = scope.CallerTenantId;
-            if (entraTenantId is null) return Results.NotFound();
-            var tenant = await scope.Tenants.SingleOrDefaultAsync(t => t.EntraTenantId == entraTenantId
-                && t.ConsentStatus == "active", ct);
+            var tenantQuery = scope.Tenants;
+            var tenant = tenantId is Guid selectedTenant
+                ? await tenantQuery.SingleOrDefaultAsync(t => t.Id == selectedTenant && t.ConsentStatus == "active", ct)
+                : scope.CallerTenantId is Guid callerTenant
+                    ? await tenantQuery.SingleOrDefaultAsync(t => t.EntraTenantId == callerTenant
+                        && t.ConsentStatus == "active", ct)
+                    : null;
             if (tenant is null) return Results.NotFound();
             var template = await scope.Db.WorkspaceTemplates.AsNoTracking().SingleOrDefaultAsync(t => t.Slug == templateId
                 && t.IsEnabled && (t.TenantId == null || t.TenantId == tenant.Id), ct);
@@ -323,7 +358,7 @@ internal static class PortalApi
                 && m.ResourceAlias.ToLower() == alias.ToLower(), ct)) return Results.Ok(new { exists = true });
             return Results.Ok(new { exists = await workloads.Get("sharepoint").SiteAliasExistsAsync(tenant.ToContext(), alias, ct) });
         });
-        requests.MapPost("/", CreateWorkspaceRequestAsync);
+        requests.MapPost("/", CreateWorkspaceRequestAsync).RequireAuthorization(EntraWebAuth.TenantOperator);
     }
 
     private static async Task<IResult> CreateWorkspaceRequestAsync(HttpContext http, WorkspaceRequestInput input,
@@ -335,14 +370,9 @@ internal static class PortalApi
         {
             return Results.BadRequest(new { error = "Request token is invalid. Reload and retry." });
         }
-        // The request form is public to any authenticated organizational user. Never trust its
-        // tenantId field: bind requests to the tenant in the validated Entra token.
-        var callerTenantId = scope.CallerTenantId;
-        if (callerTenantId is null)
-            return Results.NotFound();
         var tenant = await scope.Tenants.SingleOrDefaultAsync(t => t.Id == input.TenantId
-            && t.EntraTenantId == callerTenantId && t.ConsentStatus == "active", ct);
-        if (tenant is null)
+            && t.ConsentStatus == "active", ct);
+        if (tenant is null || !scope.CanOperate(tenant.EntraTenantId))
             return Results.NotFound();
         if (configuration.GetValue<bool>("DEMO_MODE") && tenant.IsDemoTenant)
         {
@@ -503,6 +533,7 @@ internal static class PortalApi
 
     private static async Task<IResult> QueueHealthAsync(Guid id, PortalScope scope, CancellationToken ct)
     {
+        if (!await scope.CanOperateTenantAsync(id, ct)) return Results.NotFound();
         if (!await scope.Tenants.AnyAsync(t => t.Id == id && t.ConsentStatus != "suspended", ct))
             return Results.NotFound();
         var job = scope.Store.Enqueue(id, JobTypes.Onboard);
@@ -513,6 +544,7 @@ internal static class PortalApi
 
     private static async Task<IResult> QueueDriftAsync(Guid id, PortalScope scope, CancellationToken ct)
     {
+        if (!await scope.CanOperateTenantAsync(id, ct)) return Results.NotFound();
         if (!await scope.Tenants.AnyAsync(t => t.Id == id && t.ConsentStatus == "active", ct))
             return Results.NotFound();
         var manifests = await scope.Manifests.Where(m => m.TenantId == id && m.ApprovalStatus == "approved").ToListAsync(ct);
@@ -627,6 +659,7 @@ internal static class PortalApi
 
     private static async Task<IResult> CaptureAsync(Guid id, CaptureInput input, PortalScope scope, WorkloadRegistry workloads, CancellationToken ct)
     {
+        if (!await scope.CanOperateTenantAsync(id, ct)) return Results.NotFound();
         var tenant = await scope.Tenants.SingleOrDefaultAsync(t => t.Id == id && t.ConsentStatus == "active", ct);
         if (tenant is null)
             return Results.NotFound();
@@ -645,6 +678,7 @@ internal static class PortalApi
         var tenant = await scope.Tenants.SingleOrDefaultAsync(t => t.Id == input.TenantId && t.ConsentStatus == "active", ct);
         if (tenant is null)
             return Results.NotFound();
+        if (!scope.CanOperate(tenant.EntraTenantId)) return Results.NotFound();
         if (input.Spec.ValueKind != JsonValueKind.Object || !input.Spec.TryGetProperty("workloadType", out var type)
             || type.ValueKind != JsonValueKind.String)
             return Results.BadRequest(new { error = "workloadType is required." });
@@ -682,7 +716,7 @@ internal static class PortalApi
     private static async Task<IResult> QueueManifestAsync(Guid id, string mode, PortalScope scope, CancellationToken ct)
     {
         var manifest = await scope.Manifests.SingleOrDefaultAsync(m => m.Id == id, ct);
-        if (manifest is null)
+        if (manifest is null || !await scope.CanOperateTenantAsync(manifest.TenantId, ct))
             return Results.NotFound();
         if (mode == "apply" && manifest.ApprovalStatus != "approved")
             return Results.Conflict(new { error = "Approve the current manifest before reconciliation." });
@@ -696,7 +730,7 @@ internal static class PortalApi
     private static async Task<IResult> LifecycleAsync(Guid id, LifecycleInput input, PortalScope scope, WorkloadRegistry workloads, CancellationToken ct)
     {
         var manifest = await scope.Manifests.SingleOrDefaultAsync(m => m.Id == id, ct);
-        if (manifest is null)
+        if (manifest is null || !await scope.CanOperateTenantAsync(manifest.TenantId, ct))
             return Results.NotFound();
         if (input.LockState is not ("Unlock" or "ReadOnly" or "NoAccess"))
             return Results.BadRequest(new { error = "Lock state must be Unlock, ReadOnly or NoAccess." });
@@ -728,13 +762,14 @@ internal static class PortalApi
         {
             return Results.BadRequest(new { error = "Request token is invalid. Reload and retry." });
         }
-        scope.IsOperator = (await authorization.AuthorizeAsync(http.User, EntraWebAuth.Owner)).Succeeded;
+        var isOwner = (await authorization.AuthorizeAsync(http.User, EntraWebAuth.Owner)).Succeeded;
+        scope.IsOperator = isOwner;
         var manifest = await scope.Manifests.SingleOrDefaultAsync(m => m.Id == id, ct);
-        if (manifest is null)
+        if (manifest is null || !isOwner && !await scope.CanOperateTenantAsync(manifest.TenantId, ct))
             return Results.NotFound();
         if (manifest.ApprovalStatus != "approved" || manifest.LifecycleState == "archived")
             return Results.Conflict(new { error = "Only approved, non-archived workspaces can be attested." });
-        var isOperator = (await authorization.AuthorizeAsync(http.User, EntraWebAuth.Owner)).Succeeded;
+        var isOperator = isOwner || await scope.CanOperateTenantAsync(manifest.TenantId, ct);
         var isTenantAdmin = (await authorization.AuthorizeAsync(http.User, EntraWebAuth.CustomerAdmin)).Succeeded;
         if (!isOperator && !isTenantAdmin)
         {
@@ -793,7 +828,7 @@ internal static class PortalApi
     private static async Task<IResult> ApproveManifestAsync(Guid id, ApprovalInput input, PortalScope scope, CancellationToken ct)
     {
         var manifest = await scope.Manifests.SingleOrDefaultAsync(m => m.Id == id, ct);
-        if (manifest is null)
+        if (manifest is null || !await scope.CanApproveTenantAsync(manifest.TenantId, ct))
             return Results.NotFound();
         if (input.DesiredHash != manifest.DesiredHash)
             return Results.Conflict(new { error = "The manifest has changed. Review the latest revision first." });
@@ -883,7 +918,7 @@ internal static class PortalApi
     private static async Task<IResult> RetryAsync(Guid id, PortalScope scope, CancellationToken ct)
     {
         var job = await scope.Jobs.AsNoTracking().SingleOrDefaultAsync(j => j.Id == id, ct);
-        if (job is null)
+        if (job is null || !await scope.CanOperateTenantAsync(job.TenantId, ct))
             return Results.NotFound();
         await using var tx = await scope.Db.Database.BeginTransactionAsync(ct);
         var count = await scope.Db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -897,6 +932,54 @@ internal static class PortalApi
         await tx.CommitAsync(ct);
         await scope.WakeAsync();
         return Accepted(job);
+    }
+
+    private static async Task<IResult> AuditExportAsync(Guid id, DateTimeOffset? from, DateTimeOffset? to,
+        HttpContext http, PortalScope scope, CancellationToken ct)
+    {
+        if (from is null || to is null || from >= to)
+            return Results.BadRequest(new { error = "Provide a start time before the end time; the range includes start and excludes end." });
+        var start = from.Value;
+        var end = to.Value;
+        var tenant = await scope.Tenants.AsNoTracking().Where(t => t.Id == id)
+            .Select(t => new { t.Id, t.EntraTenantId, t.TenantName }).SingleOrDefaultAsync(ct);
+        if (tenant is null) return Results.NotFound();
+        var logs = await scope.Db.AuditLogs.AsNoTracking().Where(a => a.TenantId == tenant.Id
+                && a.CreatedAt >= start && a.CreatedAt < end)
+            .OrderBy(a => a.CreatedAt).ThenBy(a => a.Id)
+            .Select(a => new { a.Id, a.JobId, a.WorkspaceManifestId, a.WorkloadType, a.ActorType, a.ActorId,
+                a.Step, a.Action, a.TargetRef, a.SpRequestGuid, a.DiffJson, a.CreatedAt })
+            .ToListAsync(ct);
+        var csv = new StringBuilder("created_at,tenant_id,tenant_name,job_id,workspace_manifest_id,workload_type,actor_type,actor_id,step,action,target_ref,sharepoint_request_id,diff_json\r\n");
+        foreach (var log in logs)
+        {
+            csv.Append(Csv(log.CreatedAt.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture)))
+                .Append(',').Append(Csv(tenant.EntraTenantId.ToString("D")))
+                .Append(',').Append(Csv(tenant.TenantName))
+                .Append(',').Append(Csv(log.JobId?.ToString("D")))
+                .Append(',').Append(Csv(log.WorkspaceManifestId?.ToString("D")))
+                .Append(',').Append(Csv(log.WorkloadType))
+                .Append(',').Append(Csv(log.ActorType))
+                .Append(',').Append(Csv(log.ActorId))
+                .Append(',').Append(Csv(log.Step))
+                .Append(',').Append(Csv(log.Action))
+                .Append(',').Append(Csv(log.TargetRef))
+                .Append(',').Append(Csv(log.SpRequestGuid))
+                .Append(',').Append(Csv(log.DiffJson))
+                .Append("\r\n");
+        }
+        var filename = $"m365-audit-{tenant.EntraTenantId:N}-{start:yyyyMMdd}-{end:yyyyMMdd}.csv";
+        http.Response.Headers.CacheControl = "no-store";
+        http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return Results.File(Encoding.UTF8.GetBytes(csv.ToString()), "text/csv; charset=utf-8", filename);
+    }
+
+    private static string Csv(string? value)
+    {
+        var text = value ?? "";
+        if (text.TrimStart() is { Length: > 0 } trimmed && trimmed[0] is '=' or '+' or '-' or '@')
+            text = "'" + text;
+        return "\"" + text.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
     }
 
     private static void SetLifecycleFields(WorkspaceManifest manifest, JsonElement spec)
@@ -933,20 +1016,41 @@ internal static class PortalApi
 }
 
 internal sealed class PortalScope(OrchestratorDb db, OrchestratorStore store, IHttpContextAccessor http,
-    IConnectionMultiplexer redis)
+    IConnectionMultiplexer redis, IOptionsMonitor<OperatorAuthOptions> operatorAuthOptions)
 {
     private ClaimsPrincipal User => http.HttpContext!.User;
     public bool IsOperator { get; set; }
     public string? ActorId => User.FindFirstValue("oid");
     public Guid? CallerTenantId => EntraWebAuth.GetTenantId(User);
+    public bool CanOperate(Guid managedTenantId) => IsOperator
+        || EntraWebAuth.HasTenantGrant(operatorAuthOptions.CurrentValue, User, managedTenantId, EntraWebAuth.TenantOperator);
+    public bool CanApprove(Guid managedTenantId) => IsOperator
+        || EntraWebAuth.HasTenantGrant(operatorAuthOptions.CurrentValue, User, managedTenantId, EntraWebAuth.TenantApprover);
+    public async Task<bool> CanOperateTenantAsync(Guid tenantId, CancellationToken ct)
+    {
+        if (IsOperator) return await db.Tenants.AnyAsync(t => t.Id == tenantId, ct);
+        var managedId = await Tenants.AsNoTracking().Where(t => t.Id == tenantId)
+            .Select(t => (Guid?)t.EntraTenantId).SingleOrDefaultAsync(ct);
+        return managedId is Guid id && EntraWebAuth.HasTenantGrant(operatorAuthOptions.CurrentValue, User, id, EntraWebAuth.TenantOperator);
+    }
+    public async Task<bool> CanApproveTenantAsync(Guid tenantId, CancellationToken ct)
+    {
+        if (IsOperator) return await db.Tenants.AnyAsync(t => t.Id == tenantId, ct);
+        var managedId = await Tenants.AsNoTracking().Where(t => t.Id == tenantId)
+            .Select(t => (Guid?)t.EntraTenantId).SingleOrDefaultAsync(ct);
+        return managedId is Guid id && EntraWebAuth.HasTenantGrant(operatorAuthOptions.CurrentValue, User, id, EntraWebAuth.TenantApprover);
+    }
     public OrchestratorDb Db => db;
     public OrchestratorStore Store => store;
     public IQueryable<Tenant> Tenants
     {
         get
         {
-            var tid = EntraWebAuth.GetTenantId(User);
-            return IsOperator ? db.Tenants : db.Tenants.Where(t => t.EntraTenantId == tid);
+            if (IsOperator) return db.Tenants;
+            var managedTenantIds = EntraWebAuth.GetManagedTenantIds(operatorAuthOptions.CurrentValue, User).ToArray();
+            if (EntraWebAuth.IsCustomerAdminPrincipal(User) && CallerTenantId is Guid callerTenantId)
+                managedTenantIds = [.. managedTenantIds, callerTenantId];
+            return db.Tenants.Where(t => managedTenantIds.Contains(t.EntraTenantId));
         }
     }
     public IQueryable<WorkspaceManifest> Manifests => from manifest in db.Manifests
@@ -959,9 +1063,7 @@ internal sealed class PortalScope(OrchestratorDb db, OrchestratorStore store, IH
             var templates = db.WorkspaceTemplates.Where(t => t.IsEnabled);
             if (IsOperator)
                 return templates;
-            var tenantId = CallerTenantId;
-            return templates.Where(t => t.TenantId == null || db.Tenants.Any(tenant =>
-                tenant.Id == t.TenantId && tenant.EntraTenantId == tenantId));
+            return templates.Where(t => t.TenantId == null || Tenants.Any(tenant => tenant.Id == t.TenantId));
         }
     }
     public IQueryable<Job> Jobs
@@ -990,7 +1092,10 @@ internal sealed class PortalScope(OrchestratorDb db, OrchestratorStore store, IH
         Guid? manifestId = null, string? target = null) => db.AuditLogs.Add(new()
     {
         TenantId = tenantId, JobId = jobId, WorkspaceManifestId = manifestId,
-        ActorType = IsOperator ? "operator" : "customer_admin", ActorId = ActorId,
+        ActorType = IsOperator || User.IsInRole(EntraWebAuth.TenantViewer)
+            || User.IsInRole(EntraWebAuth.TenantOperator) || User.IsInRole(EntraWebAuth.TenantApprover)
+            ? "operator" : "customer_admin",
+        ActorId = ActorId,
         Step = step, Action = action, TargetRef = target
     });
 

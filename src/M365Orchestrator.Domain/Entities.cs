@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Identity;
+
 namespace M365Orchestrator.Domain;
 
 public sealed class Tenant
@@ -130,11 +132,10 @@ public sealed class SystemSetting
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
-public sealed class LocalAdmin
+public sealed class LocalAdmin : IdentityUser<Guid>
 {
-    public Guid Id { get; set; } = Guid.NewGuid();
-    public string Email { get; set; } = "";
-    public string PasswordHash { get; set; } = "";
+    public LocalAdmin() => Id = Guid.NewGuid();
+
     public bool MustChangePassword { get; set; } = true;
     public Guid? LinkedEntraOid { get; set; }
     public Guid? LinkedEntraTid { get; set; }

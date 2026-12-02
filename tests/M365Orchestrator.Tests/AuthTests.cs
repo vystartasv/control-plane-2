@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -25,6 +26,23 @@ public sealed class AuthTests
     private static readonly Guid HomeTenant = Guid.NewGuid();
     private static readonly Guid OperatorId = Guid.NewGuid();
     private static readonly Guid OperatorGroup = Guid.NewGuid();
+
+    [Fact]
+    public void LocalPasswordPolicyAcceptsLongPasswordManagerPasswordsWithoutCompositionRules()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddEntraWebAuth(Config());
+        using var provider = services.BuildServiceProvider();
+        var password = provider.GetRequiredService<IOptions<IdentityOptions>>().Value.Password;
+
+        Assert.Equal(14, password.RequiredLength);
+        Assert.False(password.RequireDigit);
+        Assert.False(password.RequireLowercase);
+        Assert.False(password.RequireUppercase);
+        Assert.False(password.RequireNonAlphanumeric);
+        Assert.True("XZ7j8wadFu3Ad5a".Length >= password.RequiredLength);
+    }
 
     [Fact]
     public async Task CustomerAdminAndOwnerPoliciesRequireRoleOrHomeTenantAllowlist()
@@ -47,9 +65,62 @@ public sealed class AuthTests
         Assert.False((await auth.AuthorizeAsync(User(anotherTenant, OperatorId, new Claim("groups", OperatorGroup.ToString())),
             EntraWebAuth.Owner)).Succeeded);
         Assert.False((await auth.AuthorizeAsync(User(HomeTenant, Guid.NewGuid(),
-            new Claim("local_admin", "true"), new Claim("must_change_password", "true")), EntraWebAuth.Owner)).Succeeded);
+            new Claim("roles", EntraWebAuth.Owner)), EntraWebAuth.Owner)).Succeeded);
         Assert.True((await auth.AuthorizeAsync(User(HomeTenant, Guid.NewGuid(),
-            new Claim("local_admin", "true"), new Claim("must_change_password", "false")), EntraWebAuth.Owner)).Succeeded);
+            new Claim("roles", EntraWebAuth.Owner), new Claim("local_admin", "true"),
+            new Claim("two_factor_enabled", "true")), EntraWebAuth.Owner)).Succeeded);
+        Assert.False((await auth.AuthorizeAsync(User(HomeTenant, Guid.NewGuid(),
+            new Claim("roles", EntraWebAuth.Owner), new Claim("local_admin", "true"),
+            new Claim("two_factor_enabled", "true"), new Claim("must_change_password", "true")), EntraWebAuth.Owner)).Succeeded);
+        Assert.False((await auth.AuthorizeAsync(User(HomeTenant, OperatorId,
+            new Claim("roles", EntraWebAuth.Owner), new Claim("must_change_password", "true")), EntraWebAuth.Owner)).Succeeded);
+        Assert.False((await auth.AuthorizeAsync(User(HomeTenant, OperatorId,
+            new Claim("roles", EntraWebAuth.Owner), new Claim("local_admin", "true"),
+            new Claim("two_factor_enabled", "false")), EntraWebAuth.Owner)).Succeeded);
+        Assert.True((await auth.AuthorizeAsync(User(HomeTenant, OperatorId,
+            new Claim("roles", EntraWebAuth.Owner), new Claim("local_admin", "true"),
+            new Claim("two_factor_enabled", "true")), EntraWebAuth.Owner)).Succeeded);
+        Assert.False((await auth.AuthorizeAsync(User(HomeTenant, OperatorId,
+            new Claim("local_admin", "true"), new Claim("two_factor_enabled", "false")), "LocalAdminMfa")).Succeeded);
+        Assert.True((await auth.AuthorizeAsync(User(HomeTenant, OperatorId,
+            new Claim("local_admin", "true"), new Claim("two_factor_enabled", "true")), "LocalAdminMfa")).Succeeded);
+    }
+
+    [Fact]
+    public async Task TenantRolesRequireAnEntraRoleAndAnExplicitTenantGrant()
+    {
+        var managedTenant = Guid.NewGuid();
+        var config = Config(new Dictionary<string, string?>
+        {
+            ["OperatorAuth:TenantGrants:0:ManagedTenantId"] = managedTenant.ToString(),
+            ["OperatorAuth:TenantGrants:0:OperatorTenantId"] = HomeTenant.ToString(),
+            ["OperatorAuth:TenantGrants:0:SubjectId"] = OperatorId.ToString(),
+            ["OperatorAuth:TenantGrants:0:Role"] = EntraWebAuth.TenantOperator,
+            ["OperatorAuth:TenantGrants:1:ManagedTenantId"] = Guid.NewGuid().ToString(),
+            ["OperatorAuth:TenantGrants:1:OperatorTenantId"] = HomeTenant.ToString(),
+            ["OperatorAuth:TenantGrants:1:SubjectId"] = OperatorGroup.ToString(),
+            ["OperatorAuth:TenantGrants:1:Role"] = EntraWebAuth.TenantApprover
+        });
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddEntraWebAuth(config);
+        await using var provider = services.BuildServiceProvider();
+        var auth = provider.GetRequiredService<IAuthorizationService>();
+        var grantOptions = provider.GetRequiredService<IOptions<OperatorAuthOptions>>().Value;
+        var operatorUser = User(HomeTenant, OperatorId, new Claim("roles", EntraWebAuth.TenantOperator));
+        var viewerOnly = User(HomeTenant, OperatorId, new Claim("roles", EntraWebAuth.TenantViewer));
+
+        Assert.True((await auth.AuthorizeAsync(operatorUser, EntraWebAuth.TenantViewer)).Succeeded);
+        Assert.True((await auth.AuthorizeAsync(operatorUser, EntraWebAuth.TenantOperator)).Succeeded);
+        Assert.False((await auth.AuthorizeAsync(operatorUser, EntraWebAuth.TenantApprover)).Succeeded);
+        Assert.True(EntraWebAuth.HasTenantGrant(grantOptions, operatorUser, managedTenant, EntraWebAuth.TenantOperator));
+        Assert.False(EntraWebAuth.HasTenantGrant(grantOptions, operatorUser, Guid.NewGuid(), EntraWebAuth.TenantOperator));
+        Assert.False((await auth.AuthorizeAsync(viewerOnly, EntraWebAuth.TenantOperator)).Succeeded);
+        Assert.Empty(EntraWebAuth.GetManagedTenantIds(grantOptions,
+            User(Guid.NewGuid(), OperatorId, new Claim("roles", EntraWebAuth.TenantOperator))));
+        var groupApprover = User(HomeTenant, Guid.NewGuid(), new Claim("groups", OperatorGroup.ToString()),
+            new Claim("roles", EntraWebAuth.TenantApprover));
+        Assert.True((await auth.AuthorizeAsync(groupApprover, EntraWebAuth.TenantApprover)).Succeeded);
     }
 
     [Fact]

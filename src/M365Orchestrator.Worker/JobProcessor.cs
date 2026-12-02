@@ -16,8 +16,9 @@ internal sealed class JobProcessor(OrchestratorDb db, OrchestratorStore store, W
 
     public async Task<JobOutcome> RunAsync(Job job, Tenant tenant, CancellationToken ct)
     {
-        if (tenant.ConsentStatus == "suspended" || (tenant.ConsentStatus != "active"
-            && job.JobType is not (JobTypes.Onboard or JobTypes.Rollout)))
+        var isNotification = job.JobType is "NOTIFY_EMAIL" or "NOTIFY_WEBHOOK";
+        if (!isNotification && (tenant.ConsentStatus == "suspended" || (tenant.ConsentStatus != "active"
+            && job.JobType is not (JobTypes.Onboard or JobTypes.Rollout))))
             throw new ArgumentException("The tenant connection is inactive.");
 
         return job.JobType switch
@@ -214,7 +215,9 @@ internal sealed class JobProcessor(OrchestratorDb db, OrchestratorStore store, W
         {
             Content = System.Net.Http.Json.JsonContent.Create(new
             {
-                input.Event, input.SourceJobId, input.SiteUrl, job.TenantId, job.WorkspaceManifestId,
+                input.Event, input.SourceJobId, input.SiteUrl, TenantId = input.TenantId ?? job.TenantId,
+                input.EntraTenantId,
+                input.SourceJobType, input.TenantName, input.Status, input.Error, input.AdminUrl, job.WorkspaceManifestId,
                 input.Recipients
             })
         };
@@ -287,7 +290,8 @@ internal sealed class JobProcessor(OrchestratorDb db, OrchestratorStore store, W
         ?? throw new ArgumentException("Invalid job payload.");
 
     private sealed record WebhookInput(string Url, string Event, Guid SourceJobId, string SiteUrl,
-        string[]? Recipients = null);
+        string[]? Recipients = null, Guid? TenantId = null, Guid? EntraTenantId = null, string? SourceJobType = null,
+        string? TenantName = null, string? Status = null, string? Error = null, string? AdminUrl = null);
     private sealed record EmailInput(string[]? Recipients, string Subject, string Body);
 }
 

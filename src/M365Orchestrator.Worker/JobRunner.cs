@@ -10,6 +10,7 @@ using M365Orchestrator.Domain;
 using M365Orchestrator.Infrastructure;
 using M365Orchestrator.Workloads.SharePoint;
 using System.Text.Json;
+using System.Net.Mail;
 using StackExchange.Redis;
 
 namespace M365Orchestrator.Worker;
@@ -63,10 +64,11 @@ internal sealed class JobRunner(IServiceScopeFactory scopes, IConnectionMultiple
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDb>();
         var store = scope.ServiceProvider.GetRequiredService<OrchestratorStore>();
         var job = await store.ClaimAsync(worker, stoppingToken);
+        await RuntimeSettings.RestoreAsync(db, protection, configuration, stoppingToken);
+        await QueueExpiredLeaseNoticesAsync(db, store, stoppingToken);
         if (job is null)
             return false;
 
-        await RuntimeSettings.RestoreAsync(db, protection, configuration, stoppingToken);
         var tenant = await db.Tenants.SingleAsync(t => t.Id == job.TenantId, stoppingToken);
         var acquired = new List<RedisKey>();
         try
@@ -121,7 +123,16 @@ internal sealed class JobRunner(IServiceScopeFactory scopes, IConnectionMultiple
                     ? new { Partial = true, applied.Changes } : PreviousResult(job);
                 if (cause is WorkloadHttpException { RequestId: not null } remote)
                     store.Audit(job, "microsoft365_request_failed", "error", requestId: remote.RequestId);
-                await store.CompleteAsync(job, failure.Status, error, failure.Delay, retainedResult, execution.Token);
+                var completed = await store.CompleteAsync(job, failure.Status, error, failure.Delay, retainedResult, execution.Token);
+                if (completed)
+                {
+                    try { await QueueOperationalNoticesAsync(db, store, tenant, job, failure.Status, error, execution.Token); }
+                    catch (Exception noticeError) when (noticeError is not OperationCanceledException)
+                    {
+                        logger.LogWarning("Could not queue an operational notice for job {JobId} ({ErrorType})",
+                            job.Id, noticeError.GetType().Name);
+                    }
+                }
             }
             finally
             {
@@ -135,6 +146,61 @@ internal sealed class JobRunner(IServiceScopeFactory scopes, IConnectionMultiple
             catch (RedisException) { logger.LogWarning("Redis lock release failed for job {JobId}", job.Id); }
         }
         return true;
+    }
+
+    private async Task QueueOperationalNoticesAsync(OrchestratorDb db, OrchestratorStore store, Tenant tenant,
+        Job sourceJob, string status, string error, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var lockedJob = await db.Jobs.FromSqlInterpolated($"SELECT * FROM jobs WHERE id = {sourceJob.Id} FOR UPDATE")
+            .SingleOrDefaultAsync(ct);
+        if (lockedJob is null || await db.AuditLogs.AnyAsync(a => a.JobId == lockedJob.Id
+                && a.Step == "operational_notification", ct))
+        {
+            await tx.CommitAsync(ct);
+            return;
+        }
+
+        var notices = OperationalNotifications.Build(tenant, lockedJob, status, error, configuration);
+        if (notices.Count == 0)
+        {
+            store.Audit(lockedJob, "operational_notification", "skipped",
+                diff: JsonSerializer.Serialize(new { reason = "No configured allowed destination." }));
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return;
+        }
+        foreach (var notice in notices)
+        {
+            store.Enqueue(tenant.Id, notice.JobType, sourceJob.WorkspaceManifestId,
+                payload: notice.Payload, workloadType: sourceJob.WorkloadType);
+            store.Audit(lockedJob, "operational_notification", "queue", target: notice.JobType,
+                diff: JsonSerializer.Serialize(new { sourceJobId = sourceJob.Id, status }));
+        }
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        try { await redis.GetSubscriber().PublishAsync(RedisJobLocks.Wakeup, "queued"); }
+        catch (RedisException) { logger.LogWarning("Redis wakeup unavailable after queuing an operational notice"); }
+    }
+
+    private async Task QueueExpiredLeaseNoticesAsync(OrchestratorDb db, OrchestratorStore store, CancellationToken ct)
+    {
+        var jobIds = await db.AuditLogs.AsNoTracking().Where(a => a.Step == "dead_letter" && a.Action == "error"
+                && a.JobId != null && !db.AuditLogs.Any(mark => mark.JobId == a.JobId
+                    && mark.Step == "operational_notification"))
+            .Select(a => a.JobId!.Value).Distinct().Take(20).ToListAsync(ct);
+        if (jobIds.Count == 0) return;
+
+        foreach (var id in jobIds)
+        {
+            var source = await db.Jobs.AsNoTracking().SingleOrDefaultAsync(j => j.Id == id
+                && j.Status == "dead_letter", ct);
+            if (source is null) continue;
+            var tenant = await db.Tenants.AsNoTracking().SingleOrDefaultAsync(t => t.Id == source.TenantId, ct);
+            if (tenant is null) continue;
+            await QueueOperationalNoticesAsync(db, store, tenant, source, source.Status,
+                source.LastError ?? "Worker lease expired.", ct);
+        }
     }
 
     private static async Task RecordDeploymentFailureAsync(OrchestratorDb db, Job job, string error, CancellationToken ct)
@@ -199,6 +265,87 @@ internal sealed class JobRunner(IServiceScopeFactory scopes, IConnectionMultiple
         }
     }
 }
+
+internal static class OperationalNotifications
+{
+    public static IReadOnlyList<OperationalNotice> Build(Tenant tenant, Job sourceJob, string status,
+        string error, IConfiguration configuration)
+    {
+        if (sourceJob.JobType is "NOTIFY_EMAIL" or "NOTIFY_WEBHOOK"
+            || status is not ("failed_terminal" or "dead_letter"))
+            return [];
+
+        var tenantName = string.IsNullOrWhiteSpace(tenant.TenantName) ? tenant.EntraTenantId.ToString("D") : tenant.TenantName;
+        var adminUrl = AdminUrl(configuration["Entra:PublicOrigin"]);
+        var errorSummary = error.Length <= 600 ? error : error[..600];
+        var notices = new List<OperationalNotice>();
+        var settings = configuration.GetSection("Notifications");
+        var recipients = AllowedApprovers(tenant.DefaultApproversJson,
+            settings.GetSection("AllowedEmailRecipients").Get<string[]>() ?? []);
+        var webhookUrl = settings["ApproverWebhookUrl"];
+        var allowedWebhooks = settings.GetSection("AllowedWebhookUrls").Get<string[]>() ?? [];
+        if (IsAllowedWebhook(webhookUrl, allowedWebhooks))
+        {
+            notices.Add(new("NOTIFY_WEBHOOK", new OperationalWebhookPayload(webhookUrl!,
+                sourceJob.JobType == JobTypes.Onboard ? "health_check_error" : "job_failed",
+                sourceJob.Id, sourceJob.JobType, string.Empty, recipients, tenant.Id, tenant.EntraTenantId,
+                tenantName, status, errorSummary, adminUrl)));
+        }
+
+        var smtpPort = settings.GetValue<int>("SmtpPort");
+        if (recipients.Length > 0 && !string.IsNullOrWhiteSpace(settings["SmtpHost"])
+            && smtpPort is >= 1 and <= 65535 && !string.IsNullOrWhiteSpace(settings["SmtpUsername"])
+            && !string.IsNullOrWhiteSpace(settings["SmtpPassword"]) && ValidEmail(settings["FromAddress"]))
+        {
+            var body = $"An M365 Orchestrator job failed.\n\nTenant: {tenantName} (Entra {tenant.EntraTenantId:D}; record {tenant.Id:D})\n"
+                + $"Source job: {sourceJob.Id:D} ({sourceJob.JobType})\nStatus: {status}\nError: {errorSummary}\n"
+                + $"Open jobs: {adminUrl}";
+            notices.Add(new("NOTIFY_EMAIL", new OperationalEmailPayload(recipients,
+                "M365 Orchestrator operational failure", body)));
+        }
+        return notices;
+    }
+
+    private static bool IsAllowedWebhook(string? value, string[] allowed) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+        && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0
+        && allowed.Contains(value, StringComparer.Ordinal);
+
+    private static string[] AllowedApprovers(string json, string[] allowed)
+    {
+        string[] recipients;
+        try { recipients = JsonSerializer.Deserialize<string[]>(json) ?? []; }
+        catch (JsonException) { return []; }
+        return recipients.Length > 0 && recipients.All(address => ValidEmail(address)
+            && allowed.Contains(address, StringComparer.OrdinalIgnoreCase)) ? recipients.Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : [];
+    }
+
+    private static bool ValidEmail(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 254 || value.Any(char.IsWhiteSpace)) return false;
+        try
+        {
+            var address = new MailAddress(value);
+            return string.Equals(address.Address, value, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (FormatException) { return false; }
+    }
+
+    private static string AdminUrl(string? publicOrigin)
+    {
+        if (Uri.TryCreate(publicOrigin, UriKind.Absolute, out var origin)
+            && (origin.Scheme == Uri.UriSchemeHttps || origin.IsLoopback && origin.Scheme == Uri.UriSchemeHttp)
+            && origin.UserInfo.Length == 0)
+            return new Uri(origin, "/admin#jobs").AbsoluteUri;
+        return "/admin#jobs";
+    }
+}
+
+internal sealed record OperationalNotice(string JobType, object Payload);
+internal sealed record OperationalWebhookPayload(string Url, string Event, Guid SourceJobId, string SiteUrl,
+    string SourceJobType, string[]? Recipients, Guid TenantId, Guid EntraTenantId, string TenantName, string Status,
+    string Error, string AdminUrl);
+internal sealed record OperationalEmailPayload(string[] Recipients, string Subject, string Body);
 
 public static class RetryPolicy
 {

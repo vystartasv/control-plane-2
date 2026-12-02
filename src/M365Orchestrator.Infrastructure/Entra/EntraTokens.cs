@@ -1,12 +1,9 @@
-using System.Net.Http.Json;
 using System.Net;
-using System.Text.Json;
-using System.Text.Json.Serialization;
-using M365Orchestrator.Domain;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Identity.Client;
+using M365Orchestrator.Domain;
 
 namespace M365Orchestrator.Infrastructure.Entra;
 
@@ -17,25 +14,26 @@ public static class EntraRegistration
         services.TryAddSingleton(provider => new EntraCredentials(configuration,
             provider.GetService<Microsoft.Extensions.Logging.ILogger<EntraCredentials>>()));
         services.TryAddSingleton<IEntraTokens, EntraTokens>();
-        services.AddMemoryCache();
         services.AddHttpClient(EntraTokens.ClientName, client => client.Timeout = TimeSpan.FromSeconds(30))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         return services;
     }
 }
 
-internal sealed class EntraTokens(
-    IHttpClientFactory clients, IMemoryCache cache, EntraCredentials credentials) : IEntraTokens
+internal sealed class EntraTokens(IHttpClientFactory clients, EntraCredentials credentials) : IEntraTokens, IDisposable
 {
     internal const string ClientName = "Entra.TokenEndpoint";
+    private readonly object sync = new();
+    private readonly Dictionary<(string ClientId, string KeyId), IConfidentialClientApplication> applications = [];
+    private readonly List<System.Security.Cryptography.X509Certificates.X509Certificate2> certificates = [];
 
-    public async Task<string> GetAsync(Guid tenantId, string resource, CancellationToken ct)
-        => await GetAsync(tenantId, resource, null, ct);
+    public Task<string> GetAsync(Guid tenantId, string resource, CancellationToken ct) =>
+        GetAsync(tenantId, resource, null, ct);
 
-    public async Task<string> GetForSlotAsync(Guid tenantId, string resource, string slot, CancellationToken ct)
-        => await GetAsync(tenantId, resource, slot, ct);
+    public Task<string> GetForSlotAsync(Guid tenantId, string resource, string slot, CancellationToken ct) =>
+        GetAsync(tenantId, resource, slot, ct);
 
-    private async Task<string> GetAsync(Guid tenantId, string resource, string? slot, CancellationToken ct)
+    private async Task<string> GetAsync(Guid tenantId, string resource, string? requestedSlot, CancellationToken ct)
     {
         if (tenantId == Guid.Empty)
             throw new ArgumentException("An Entra tenant ID is required.", nameof(tenantId));
@@ -45,59 +43,67 @@ internal sealed class EntraTokens(
             (uri.Host != "graph.microsoft.com" && !uri.Host.EndsWith(".sharepoint.com", StringComparison.Ordinal)))
             throw new ArgumentException("The resource must be a Microsoft Graph or SharePoint Online HTTPS origin.", nameof(resource));
 
-        var origin = uri.GetLeftPart(UriPartial.Authority);
-        var keyId = slot is null ? credentials.KeyId : credentials.KeyIdForSlot(slot);
-        if (cache.TryGetValue((typeof(EntraTokens), credentials.ClientId, tenantId, origin, keyId), out string? cached))
-            return cached!;
-
-        var endpoint = EntraCredentials.TokenEndpoint(tenantId.ToString());
-        var (_, assertion) = slot is null ? credentials.Sign(endpoint) : credentials.Sign(endpoint, slot);
-        using var data = new FormUrlEncodedContent(new Dictionary<string, string>
+        var slot = requestedSlot ?? credentials.ActiveSlot;
+        var (certificate, keyId) = credentials.LoadCertificateForSlot(slot);
+        var clientId = credentials.ClientId;
+        IConfidentialClientApplication application;
+        lock (sync)
         {
-            ["client_id"] = credentials.ClientId,
-            ["scope"] = $"{origin}/.default",
-            ["grant_type"] = "client_credentials",
-            ["client_assertion_type"] = EntraCredentials.AssertionType,
-            ["client_assertion"] = assertion
-        });
-        using var client = clients.CreateClient(ClientName);
-        using var response = await client.PostAsync(endpoint, data, ct);
-        if (!response.IsSuccessStatusCode)
-        {
-            if (await IsAuthorizationFailureAsync(response, ct))
-                throw new TenantAuthorizationException();
-            throw new WorkloadHttpException("Entra app-only token acquisition failed.", response.StatusCode,
-                response.Headers.RetryAfter?.Delta ?? response.Headers.RetryAfter?.Date - DateTimeOffset.UtcNow);
+            var key = (clientId, keyId);
+            if (applications.TryGetValue(key, out application!))
+                certificate.Dispose();
+            else
+            {
+                application = ConfidentialClientApplicationBuilder.Create(clientId)
+                    .WithAuthority(AzureCloudInstance.AzurePublic, AadAuthorityAudience.AzureAdMultipleOrgs)
+                    .WithCertificate(certificate)
+                    .WithHttpClientFactory(new MsalHttpClientFactory(clients))
+                    .Build();
+                applications.Add(key, application);
+                certificates.Add(certificate);
+            }
         }
-        var token = await response.Content.ReadFromJsonAsync<TokenResponse>(cancellationToken: ct);
-        if (token is null || string.IsNullOrWhiteSpace(token.AccessToken) || token.ExpiresIn <= 0)
-            throw new InvalidOperationException("Entra returned an invalid app-only token response.");
 
-        return cache.Set((typeof(EntraTokens), credentials.ClientId, tenantId, origin, keyId), token.AccessToken,
-            TimeSpan.FromSeconds(Math.Max(1, token.ExpiresIn - 120)));
-    }
-
-    private sealed record TokenResponse(
-        [property: JsonPropertyName("access_token")] string AccessToken,
-        [property: JsonPropertyName("expires_in")] int ExpiresIn);
-
-    private static async Task<bool> IsAuthorizationFailureAsync(HttpResponseMessage response, CancellationToken ct)
-    {
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            return true;
-        if (response.StatusCode != HttpStatusCode.BadRequest) return false;
         try
         {
-            using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-            var root = body.RootElement;
-            var code = root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null;
-            var description = root.TryGetProperty("error_description", out var detail) && detail.ValueKind == JsonValueKind.String
-                ? detail.GetString() : null;
-            return code is "invalid_client" or "invalid_grant" or "unauthorized_client"
-                || description?.Contains("AADSTS65001", StringComparison.OrdinalIgnoreCase) == true
-                || description?.Contains("AADSTS700016", StringComparison.OrdinalIgnoreCase) == true
-                || description?.Contains("AADSTS7000215", StringComparison.OrdinalIgnoreCase) == true;
+            return (await application.AcquireTokenForClient([$"{uri.GetLeftPart(UriPartial.Authority)}/.default"])
+                .WithTenantId(tenantId.ToString("D")).ExecuteAsync(ct)).AccessToken;
         }
-        catch (JsonException) { return false; }
+        catch (MsalServiceException ex)
+        {
+            if (ex.StatusCode is 401 or 403 || ex.ErrorCode is "invalid_client" or "invalid_grant" or "unauthorized_client"
+                || ex.ResponseBody?.Contains("AADSTS65001", StringComparison.OrdinalIgnoreCase) == true
+                || ex.ResponseBody?.Contains("AADSTS700016", StringComparison.OrdinalIgnoreCase) == true
+                || ex.ResponseBody?.Contains("AADSTS7000215", StringComparison.OrdinalIgnoreCase) == true)
+                throw new TenantAuthorizationException();
+
+            throw new WorkloadHttpException("Entra app-only token acquisition failed.", (HttpStatusCode)ex.StatusCode,
+                GetRetryAfter(ex), ex.CorrelationId.ToString());
+        }
+        catch (MsalClientException ex)
+        {
+            throw new HttpRequestException("Entra app-only token acquisition failed.", ex);
+        }
+    }
+
+    private static TimeSpan? GetRetryAfter(MsalServiceException exception)
+    {
+        return exception.Headers.RetryAfter?.Delta
+            ?? (exception.Headers.RetryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : null);
+    }
+
+    public void Dispose()
+    {
+        lock (sync)
+        {
+            foreach (var certificate in certificates) certificate.Dispose();
+            certificates.Clear();
+            applications.Clear();
+        }
+    }
+
+    private sealed class MsalHttpClientFactory(IHttpClientFactory clients) : IMsalHttpClientFactory
+    {
+        public HttpClient GetHttpClient() => clients.CreateClient(ClientName);
     }
 }

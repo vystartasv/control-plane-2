@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -10,7 +12,8 @@ using Npgsql;
 
 namespace M365Orchestrator.Infrastructure;
 
-public sealed class OrchestratorDb(DbContextOptions<OrchestratorDb> options) : DbContext(options)
+public sealed class OrchestratorDb(DbContextOptions<OrchestratorDb> options)
+    : IdentityDbContext<LocalAdmin, IdentityRole<Guid>, Guid>(options)
 {
     public DbSet<Tenant> Tenants => Set<Tenant>();
     public DbSet<Package> Packages => Set<Package>();
@@ -22,7 +25,11 @@ public sealed class OrchestratorDb(DbContextOptions<OrchestratorDb> options) : D
     public DbSet<LocalAdmin> LocalAdmins => Set<LocalAdmin>();
     public DbSet<WorkspaceTemplate> WorkspaceTemplates => Set<WorkspaceTemplate>();
 
-    protected override void OnModelCreating(ModelBuilder model) => Configure(model);
+    protected override void OnModelCreating(ModelBuilder model)
+    {
+        base.OnModelCreating(model);
+        Configure(model);
+    }
 
     internal static void Configure(ModelBuilder model)
     {
@@ -36,7 +43,15 @@ public sealed class OrchestratorDb(DbContextOptions<OrchestratorDb> options) : D
         model.Entity<AuditLog>().ToTable("audit_logs");
         model.Entity<SystemSetting>().ToTable("system_settings").HasKey(s => s.Key);
         model.Entity<SystemSetting>().Property(s => s.Key).HasMaxLength(200);
-        model.Entity<LocalAdmin>().ToTable("local_admins").HasIndex(a => a.Email).IsUnique();
+        model.Entity<LocalAdmin>().ToTable("local_admins");
+        model.Entity<LocalAdmin>().HasIndex(a => a.NormalizedEmail).IsUnique()
+            .HasDatabaseName("email_index");
+        model.Entity<IdentityRole<Guid>>().ToTable("identity_roles");
+        model.Entity<IdentityUserClaim<Guid>>().ToTable("identity_user_claims");
+        model.Entity<IdentityUserRole<Guid>>().ToTable("identity_user_roles");
+        model.Entity<IdentityUserLogin<Guid>>().ToTable("identity_user_logins");
+        model.Entity<IdentityRoleClaim<Guid>>().ToTable("identity_role_claims");
+        model.Entity<IdentityUserToken<Guid>>().ToTable("identity_user_tokens");
         model.Entity<WorkspaceTemplate>().ToTable("workspace_templates");
         model.Entity<WorkspaceTemplate>().HasIndex(t => t.Slug).IsUnique()
             .HasFilter("tenant_id IS NULL").HasDatabaseName("idx_workspace_templates_global_slug");

@@ -1,10 +1,12 @@
 using System.Net;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using M365Orchestrator.Infrastructure;
+using M365Orchestrator.Domain;
 using M365Orchestrator.Web;
 using M365Orchestrator.Web.Auth;
 using M365Orchestrator.Web.Components;
@@ -52,7 +54,9 @@ await using (var startupScope = app.Services.CreateAsyncScope())
     var logger = startupScope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
     await RuntimeSettings.RestoreAsync(db,
         startupScope.ServiceProvider.GetRequiredService<IDataProtectionProvider>(), app.Configuration, CancellationToken.None);
-    await BootstrapAdminInitializer.InitializeAsync(db, app.Configuration, logger, CancellationToken.None);
+    await BootstrapAdminInitializer.InitializeAsync(db, app.Configuration,
+        startupScope.ServiceProvider.GetRequiredService<UserManager<LocalAdmin>>(),
+        startupScope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>(), logger, CancellationToken.None);
     await WorkspaceTemplates.SeedAsync(db, CancellationToken.None);
 }
 app.UseForwardedHeaders();
@@ -90,6 +94,9 @@ app.MapGet("/metrics", async (OrchestratorDb db, CancellationToken ct) =>
 app.MapEntraAuth();
 app.MapSetupApi();
 app.MapPortalApi();
+app.MapOwnerHomeApi();
+app.MapBaselineOperationsApi();
+app.MapPermissionInventoryApi();
 app.MapWorkspaceRequests();
 app.MapGet("/onboarding", () => Results.LocalRedirect("/admin"))
     .RequireAuthorization(EntraWebAuth.Owner);

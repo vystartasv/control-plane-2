@@ -1,14 +1,11 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using M365Orchestrator.Domain;
@@ -28,12 +25,16 @@ internal static class SetupApi
             Results.Ok(new { requestToken = antiforgery.GetAndStoreTokens(http).RequestToken }));
         setup.MapGet("/status", StatusAsync);
         setup.MapPost("/bootstrap-login", LoginAsync).RequireRateLimiting("setup-login");
+        setup.MapGet("/mfa/enrollment", MfaEnrollmentAsync);
+        setup.MapPost("/mfa/verify", VerifyMfaAsync).RequireRateLimiting("setup-login");
+        setup.MapPost("/mfa/recovery", VerifyRecoveryCodeAsync).RequireRateLimiting("setup-login");
+        setup.MapPost("/mfa/sign-out", SignOutForMfaAsync);
         setup.MapPost("/credentials", UpdateCredentialsAsync)
-            .RequireAuthorization(policy => policy.RequireClaim("local_admin", "true"));
+            .RequireAuthorization("LocalAdminMfa");
         setup.MapPost("/link-entra", LinkEntraAsync)
-            .RequireAuthorization(policy => policy.RequireClaim("local_admin", "true"));
+            .RequireAuthorization("LocalAdminMfa");
         setup.MapPost("/disable-local-password", DisableLocalPasswordAsync)
-            .RequireAuthorization(policy => policy.RequireClaim("local_admin", "true"));
+            .RequireAuthorization("LocalAdminMfa");
         setup.MapPost("/generate-cert", (HttpContext http, OrchestratorDb db, IConfiguration configuration,
             IDataProtectionProvider protection, IAntiforgery antiforgery, CancellationToken ct) =>
             GenerateCertificateAsync(http, db, configuration, protection, antiforgery, ct))
@@ -58,11 +59,15 @@ internal static class SetupApi
         CancellationToken ct)
     {
         var admin = await CurrentAdminAsync(http.User, db, ct);
+        var pending = await PendingAdminAsync(http, db, ct);
         var passwordEnabled = admin?.LocalPasswordEnabled
             ?? await db.LocalAdmins.AsNoTracking().AnyAsync(a => a.IsEnabled && a.LocalPasswordEnabled, ct);
         return Results.Ok(new
         {
             isAuthenticated = admin is not null,
+            twoFactorEnabled = admin?.TwoFactorEnabled ?? false,
+            mfaPending = pending is not null,
+            mfaEnrollmentRequired = pending is { TwoFactorEnabled: false },
             mustChangePassword = admin?.MustChangePassword ?? false,
             setupCompleted = await RuntimeSettings.GetBooleanAsync(db, "setup_completed", ct),
             hasCertificate = HasCertificate(configuration, "primary", "pfx"),
@@ -73,8 +78,18 @@ internal static class SetupApi
         });
     }
 
+    private static async Task<IResult> SignOutForMfaAsync(HttpContext http, IAntiforgery antiforgery)
+    {
+        if (!await ValidateCsrfAsync(http, antiforgery))
+            return Results.BadRequest(new { error = "Request token is invalid. Reload and retry." });
+        await http.SignOutAsync(IdentityConstants.ApplicationScheme);
+        await http.SignOutAsync(EntraWebAuth.MfaPendingScheme);
+        return Results.Ok();
+    }
+
     private static async Task<IResult> LoginAsync(HttpContext http, LoginInput input, OrchestratorDb db,
-        IAntiforgery antiforgery, CancellationToken ct)
+        UserManager<LocalAdmin> users, SignInManager<LocalAdmin> signIn, IAntiforgery antiforgery,
+        CancellationToken ct)
     {
         if (!await ValidateCsrfAsync(http, antiforgery))
             return Results.BadRequest(new { error = "Request token is invalid. Reload and retry." });
@@ -90,25 +105,112 @@ internal static class SetupApi
         }
         else
         {
-            var email = username.ToLowerInvariant();
-            admin = await db.LocalAdmins.SingleOrDefaultAsync(a => a.Email == email && a.IsEnabled
-                && a.LocalPasswordEnabled, ct);
+            admin = await users.FindByEmailAsync(username.ToLowerInvariant());
         }
-        if (admin is null)
+        if (admin is null || !admin.IsEnabled || !admin.LocalPasswordEnabled)
+            return Results.Unauthorized();
+        var result = await signIn.CheckPasswordSignInAsync(admin, input.Password, lockoutOnFailure: true);
+        if (!result.Succeeded)
+            return Results.Unauthorized();
+        await http.SignOutAsync(IdentityConstants.ApplicationScheme);
+        var pendingIdentity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, admin.Id.ToString("D"))],
+            EntraWebAuth.MfaPendingScheme);
+        await http.SignInAsync(EntraWebAuth.MfaPendingScheme, new ClaimsPrincipal(pendingIdentity),
+            new AuthenticationProperties { IsPersistent = false, AllowRefresh = false });
+        return Results.Ok(new { mfaPending = true, mfaEnrollmentRequired = !admin.TwoFactorEnabled });
+    }
+
+    private static async Task<IResult> MfaEnrollmentAsync(HttpContext http, OrchestratorDb db,
+        UserManager<LocalAdmin> users, CancellationToken ct)
+    {
+        var admin = await PendingAdminAsync(http, db, ct);
+        if (admin is null || admin.TwoFactorEnabled)
+            return Results.Unauthorized();
+        var key = await users.GetAuthenticatorKeyAsync(admin);
+        if (string.IsNullOrEmpty(key))
         {
-            LocalAdminCredentials.Verify(input.Password, "pbkdf2-sha512$600000$MTIzNDU2Nzg5MDEyMzQ1Ng==$MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Ng==");
-            return Results.Unauthorized();
+            var reset = await users.ResetAuthenticatorKeyAsync(admin);
+            if (!reset.Succeeded) return Results.Problem("Authenticator setup could not be started.");
+            key = await users.GetAuthenticatorKeyAsync(admin);
         }
-        if (!LocalAdminCredentials.Verify(input.Password, admin.PasswordHash))
-            return Results.Unauthorized();
+        if (string.IsNullOrEmpty(key)) return Results.Problem("Authenticator setup could not be started.");
+        return Results.Ok(new { sharedKey = key, account = admin.Email ?? admin.UserName });
+    }
+
+    private static async Task<IResult> VerifyMfaAsync(HttpContext http, MfaCodeInput input, OrchestratorDb db,
+        UserManager<LocalAdmin> users, SignInManager<LocalAdmin> signIn, IAntiforgery antiforgery,
+        CancellationToken ct)
+    {
+        if (!await ValidateCsrfAsync(http, antiforgery))
+            return Results.BadRequest(new { error = "Request token is invalid. Reload and retry." });
+        var admin = await PendingAdminAsync(http, db, ct);
+        if (admin is null || await users.IsLockedOutAsync(admin)) return Results.Unauthorized();
+        var code = NormalizeTotp(input.Code);
+        if (code.Length != 6 || !await users.VerifyTwoFactorTokenAsync(admin,
+                TokenOptions.DefaultAuthenticatorProvider, code))
+            return await FailedMfaAsync(users, admin);
+
+        var enrolling = !admin.TwoFactorEnabled;
+        if (enrolling)
+        {
+            var enabled = await users.SetTwoFactorEnabledAsync(admin, true);
+            if (!enabled.Succeeded) return Results.Problem("Authenticator setup could not be completed.");
+        }
+        await users.ResetAccessFailedCountAsync(admin);
+        var recoveryCodes = enrolling ? await users.GenerateNewTwoFactorRecoveryCodesAsync(admin, 10) : null;
         admin.LastLoginAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
-        await SignInAsync(http, admin);
-        return Results.Ok(new { mustChangePassword = admin.MustChangePassword });
+        await CompleteMfaSignInAsync(http, signIn, admin);
+        return Results.Ok(new { authenticated = true, recoveryCodes });
+    }
+
+    private static async Task<IResult> VerifyRecoveryCodeAsync(HttpContext http, RecoveryCodeInput input,
+        OrchestratorDb db, UserManager<LocalAdmin> users, SignInManager<LocalAdmin> signIn,
+        IAntiforgery antiforgery, CancellationToken ct)
+    {
+        if (!await ValidateCsrfAsync(http, antiforgery))
+            return Results.BadRequest(new { error = "Request token is invalid. Reload and retry." });
+        var admin = await PendingAdminAsync(http, db, ct);
+        if (admin is null || !admin.TwoFactorEnabled || await users.IsLockedOutAsync(admin))
+            return Results.Unauthorized();
+        var result = await users.RedeemTwoFactorRecoveryCodeAsync(admin, input.Code ?? "");
+        if (!result.Succeeded) return await FailedMfaAsync(users, admin);
+        await users.ResetAccessFailedCountAsync(admin);
+        admin.LastLoginAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+        await CompleteMfaSignInAsync(http, signIn, admin);
+        return Results.Ok(new { authenticated = true });
+    }
+
+    private static async Task<IResult> FailedMfaAsync(UserManager<LocalAdmin> users, LocalAdmin admin)
+    {
+        await users.AccessFailedAsync(admin);
+        return Results.Unauthorized();
+    }
+
+    private static async Task CompleteMfaSignInAsync(HttpContext http, SignInManager<LocalAdmin> signIn,
+        LocalAdmin admin)
+    {
+        await signIn.SignInAsync(admin, isPersistent: true);
+        await http.SignOutAsync(EntraWebAuth.MfaPendingScheme);
+    }
+
+    private static string NormalizeTotp(string? code) =>
+        new((code ?? "").Where(char.IsAsciiDigit).ToArray());
+
+    private static async Task<LocalAdmin?> PendingAdminAsync(HttpContext http, OrchestratorDb db,
+        CancellationToken ct)
+    {
+        var result = await http.AuthenticateAsync(EntraWebAuth.MfaPendingScheme);
+        var id = result.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+        return result.Succeeded && Guid.TryParse(id, out var adminId)
+            ? await db.LocalAdmins.SingleOrDefaultAsync(a => a.Id == adminId && a.IsEnabled, ct)
+            : null;
     }
 
     private static async Task<IResult> UpdateCredentialsAsync(HttpContext http, CredentialsInput input,
-        OrchestratorDb db, IAntiforgery antiforgery, CancellationToken ct)
+        OrchestratorDb db, UserManager<LocalAdmin> users, SignInManager<LocalAdmin> signIn,
+        IAntiforgery antiforgery, CancellationToken ct)
     {
         if (!await ValidateCsrfAsync(http, antiforgery))
             return Results.BadRequest(new { error = "Request token is invalid. Reload and retry." });
@@ -119,22 +221,45 @@ internal static class SetupApi
         var password = input.Password ?? "";
         if (!string.Equals(password, input.ConfirmPassword, StringComparison.Ordinal))
             return Results.BadRequest(new { error = "The new passwords do not match." });
-        if (!System.Net.Mail.MailAddress.TryCreate(email, out _) || password.Length is < 14 or > 1024
-            || !password.Any(char.IsUpper) || !password.Any(char.IsLower) || !password.Any(char.IsDigit)
-            || !password.Any(c => !char.IsLetterOrDigit(c)))
-            return Results.BadRequest(new { error = "Use a valid email and a password with at least 14 characters, including upper and lower case letters, a number, and a symbol." });
-        if (await db.LocalAdmins.AnyAsync(a => a.Id != admin.Id && a.Email == email, ct))
+        if (!System.Net.Mail.MailAddress.TryCreate(email, out _) || password.Length > 1024)
+            return Results.BadRequest(new { error = "Enter a valid email address and password." });
+        var existing = await users.FindByEmailAsync(email);
+        if (existing is not null && existing.Id != admin.Id)
             return Results.Conflict(new { error = "That email is already assigned to another account." });
-        if (!admin.MustChangePassword && (input.CurrentPassword is null
-            || !LocalAdminCredentials.Verify(input.CurrentPassword, admin.PasswordHash)))
-            return Results.BadRequest(new { error = "Current password is incorrect." });
-
-        admin.Email = email;
-        admin.PasswordHash = LocalAdminCredentials.Hash(password);
+        if (!admin.MustChangePassword && input.CurrentPassword is null)
+            return Results.BadRequest(new { error = "Enter your current password." });
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var passwordResult = admin.MustChangePassword
+            ? await ResetPasswordAsync(users, admin, password)
+            : await users.ChangePasswordAsync(admin, input.CurrentPassword!, password);
+        if (!passwordResult.Succeeded)
+            return Results.BadRequest(new { error = IdentityErrorMessage(passwordResult) });
+        var emailResult = await users.SetEmailAsync(admin, email);
+        var nameResult = emailResult.Succeeded ? await users.SetUserNameAsync(admin, email) : emailResult;
+        if (!emailResult.Succeeded || !nameResult.Succeeded)
+            return Results.BadRequest(new { error = "The Owner email could not be saved." });
         admin.MustChangePassword = false;
-        await db.SaveChangesAsync(ct);
-        await SignInAsync(http, admin);
+        admin.LocalPasswordEnabled = true;
+        var updateResult = await users.UpdateAsync(admin);
+        if (!updateResult.Succeeded)
+            return Results.BadRequest(new { error = "The Owner account could not be saved." });
+        await transaction.CommitAsync(ct);
+        await signIn.RefreshSignInAsync(admin);
         return Results.Ok(new { email = admin.Email, mustChangePassword = false });
+    }
+
+    private static async Task<IdentityResult> ResetPasswordAsync(UserManager<LocalAdmin> users,
+        LocalAdmin admin, string password)
+    {
+        var token = await users.GeneratePasswordResetTokenAsync(admin);
+        return await users.ResetPasswordAsync(admin, token, password);
+    }
+
+    private static string IdentityErrorMessage(IdentityResult result)
+    {
+        if (result.Errors.Any(error => error.Code == "PasswordTooShort"))
+            return "Use at least 14 characters. Any character mix is accepted.";
+        return "The password could not be updated. Check the current password and try again.";
     }
 
     private static async Task<IResult> GenerateCertificateAsync(HttpContext http, OrchestratorDb db,
@@ -267,6 +392,7 @@ internal static class SetupApi
     }
 
     private static async Task<IResult> DisableLocalPasswordAsync(HttpContext http, OrchestratorDb db,
+        UserManager<LocalAdmin> users, SignInManager<LocalAdmin> signIn,
         IAntiforgery antiforgery, CancellationToken ct)
     {
         if (!await ValidateCsrfAsync(http, antiforgery))
@@ -276,9 +402,12 @@ internal static class SetupApi
         var admin = await CurrentAdminAsync(http.User, db, ct);
         if (admin?.LinkedEntraOid is null || admin.LinkedEntraTid is null)
             return Results.BadRequest(new { error = "Link and verify an Entra account first." });
+        var result = await users.RemovePasswordAsync(admin);
+        if (!result.Succeeded)
+            return Results.BadRequest(new { error = "Local password sign-in could not be disabled." });
         admin.LocalPasswordEnabled = false;
         await db.SaveChangesAsync(ct);
-        await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        await signIn.SignOutAsync();
         return Results.Ok(new { localPasswordEnabled = false });
     }
 
@@ -316,7 +445,7 @@ internal static class SetupApi
             || !Guid.TryParse(configuration["OperatorAuth:HomeTenantId"], out var tenantId) || tenantId == Guid.Empty)
             return Results.BadRequest(new { error = "Generate a secondary certificate and configure the Entra home tenant first." });
         try { await tokens.GetForSlotAsync(tenantId, EntraCredentials.GraphOrigin, "Secondary", ct); }
-        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or IOException or CryptographicException)
+        catch (Exception ex) when (ex is HttpRequestException or TenantAuthorizationException or InvalidOperationException or IOException or CryptographicException)
         {
             return Results.BadRequest(new { error = "The secondary certificate could not acquire a token. Upload its public certificate to Entra and retry." });
         }
@@ -337,7 +466,7 @@ internal static class SetupApi
             || !Guid.TryParse(configuration["OperatorAuth:HomeTenantId"], out var tenantId) || tenantId == Guid.Empty)
             return Results.BadRequest(new { error = "A primary certificate and configured Entra home tenant are required." });
         try { await tokens.GetForSlotAsync(tenantId, EntraCredentials.GraphOrigin, "Primary", ct); }
-        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or IOException or CryptographicException)
+        catch (Exception ex) when (ex is HttpRequestException or TenantAuthorizationException or InvalidOperationException or IOException or CryptographicException)
         {
             return Results.BadRequest(new { error = "The primary certificate could not acquire a token." });
         }
@@ -410,7 +539,7 @@ internal static class SetupApi
         configuration["OperatorAuth:HomeTenantId"] = tenantId.ToString("D");
         configuration["Entra:PublicOrigin"] = origin;
         try { await tokens.GetAsync(tenantId, EntraCredentials.GraphOrigin, ct); }
-        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or IOException)
+        catch (Exception ex) when (ex is HttpRequestException or TenantAuthorizationException or InvalidOperationException or IOException)
         {
             return Results.BadRequest(new { error = "Entra connection test failed. Verify the tenant, client ID, certificate upload, and granted application permissions." });
         }
@@ -436,22 +565,6 @@ internal static class SetupApi
             : null;
     }
 
-    private static Task SignInAsync(HttpContext http, LocalAdmin admin)
-    {
-        var claims = new List<Claim>
-        {
-            new(LocalAdminIdClaim, admin.Id.ToString("D")),
-            new(ClaimTypes.NameIdentifier, admin.Id.ToString("D")),
-            new(ClaimTypes.Name, admin.Email),
-            new(ClaimTypes.Email, admin.Email),
-            new("local_admin", "true"),
-            new("must_change_password", admin.MustChangePassword ? "true" : "false")
-        };
-        return http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
-            new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)),
-            new AuthenticationProperties { IsPersistent = true, AllowRefresh = false });
-    }
-
     private static async Task<bool> ValidateCsrfAsync(HttpContext http, IAntiforgery antiforgery)
     {
         try { await antiforgery.ValidateRequestAsync(http); return true; }
@@ -474,6 +587,8 @@ internal static class SetupApi
     }
 
     private sealed record LoginInput(string? Email, string? Password);
+    private sealed record MfaCodeInput(string? Code);
+    private sealed record RecoveryCodeInput(string? Code);
     private sealed record CredentialsInput(string? Email, string? CurrentPassword, string? Password, string? ConfirmPassword);
     private sealed record CompleteInput(string TenantId, string ClientId);
 }

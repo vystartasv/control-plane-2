@@ -16,7 +16,16 @@ The [implementation plans](docs/m365-orchestrator-plans/00-ARCHITECTURE-OVERVIEW
    | Microsoft Graph | `Sites.FullControl.All`, `Directory.Read.All` |
 
    SharePoint Online uses the role on its own resource for App Catalog writes. [Microsoft App Catalog permissions guidance](https://learn.microsoft.com/en-us/sharepoint/dev/spfx/tenant-app-catalog-app-only-permissions)
-4. The initial release uses one Owner admin workspace. The first Owner signs in locally; customer self-service and customer roles are not enabled in this release. Optional `OperatorAuth__AllowedObjectIds__N` and `OperatorAuth__AllowedGroupIds__N` environment entries can grant additional operator access.
+4. For a single tenant, create the local Owner account through `/setup`; it remains the global recovery account. For an operations team, define the Entra app roles `TenantViewer`, `TenantOperator`, and `TenantApprover`, then assign each operator or group in the managed tenant. Add one `OperatorAuth__TenantGrants__N__...` configuration entry per assignment:
+
+   | Setting suffix | Value |
+   | --- | --- |
+   | `ManagedTenantId` | Entra tenant ID being managed |
+   | `OperatorTenantId` | `tid` claim from the operator's sign-in token |
+   | `SubjectId` | User `oid`, or a group ID present in the token's `groups` claim |
+   | `Role` | One of the three app roles above |
+
+   The assignment becomes active after restart and requires both the matching app-role claim and tenant grant. Group assignments need the group ID in the token; the app does not query Microsoft Graph as a fallback. In Docker Compose, pass these keys through the `web.environment` section of a private override file. Keep the local Owner separate from tenant operator assignments.
 
 ## Run on Linux
 
@@ -52,8 +61,11 @@ To test a restore, list snapshots with `docker compose --profile backup exec bac
 
 ## Operate
 
-- Open `/admin` for the single admin workspace. Connect Microsoft 365 in setup, then check the discovery job for the app catalog, permissions, and themes.
+- Open `/admin` for tenant operations. The Owner sees the fleet summary; assigned viewers can inspect their tenants, operators can run permitted actions, and approvers can approve within their assigned tenant scope. Connect Microsoft 365 in setup, then check the discovery job for the app catalog, permissions, and themes.
 - Save a manifest and run **Plan** to inspect changes. Customer revisions require operator approval before reconciliation. A newer manifest revision supersedes any queued work for the old hash.
+- Use **Baseline operations** to select tenants and preview a shared workspace template. Preparation creates pending manifests only; approve and reconcile each tenant through the existing workspace controls.
+- Tenant details include a permissions and consent register that separates observed grants from workload requirements. Grant snapshots are from the last successful tenant health check. The Owner can also inspect SPFx package requests; these are not evidence of tenant grants.
+- Use the Audit log date filter or select one tenant and a date range to download a tenant-scoped CSV export. The end time is exclusive.
 - In `/admin`, upload the `.sppkg`, review the requested API permissions, and approve gated packages. The allowed Graph scope list in `/admin/settings` permits designated scopes at upload and deployment time. If the allowlist is empty, every Graph request requires approval. The gate controls orchestrator deployment. Tenant consent for the package's requested APIs is managed in Microsoft 365.
 - The `client-portal` starter uses the branded Application Customizer in `m365-brand-header`. Build it with `cd m365-brand-header && npm ci && npm run build`, then upload `sharepoint/solution/m-365-brand-header.sppkg` in `/admin` and deploy it to the connected tenant's App Catalog before reconciling client portal requests.
 - Assign an approved workspace to `canary` to enable a rollout. A tenant appears in its earliest assigned ring. The worker waits for that ring's jobs to finish and pauses before the next ring when failures exceed the configured threshold. Retry the failed deployments before retrying the rollout.

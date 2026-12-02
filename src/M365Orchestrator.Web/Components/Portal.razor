@@ -1,12 +1,13 @@
 <PageTitle>@Title · M365 Orchestrator</PageTitle>
 <PortalHeader Current="admin" />
 
-<div class="portal" data-portal data-operator="true">
+<div class="portal" data-portal>
     <aside class="sidebar">
         <nav aria-label="Page sections">
             <a href="#tenants">Tenants</a>
             <a href="#workspaces">Workspaces</a>
-            <a href="#packages">SPFx packages</a>
+            <a href="#baselines">Baselines</a>
+            <a href="#packages" data-owner-only hidden>SPFx packages</a>
             <a href="#jobs">Jobs</a>
             <a href="#audit">Audit log</a>
         </nav>
@@ -24,6 +25,11 @@
         <div class="notice error" id="portal-error" role="alert" hidden></div>
         <noscript><p class="notice error">Enable JavaScript to view tenant data and submit changes.</p></noscript>
 
+        <section id="owner-home" data-owner-home data-owner-only hidden aria-labelledby="owner-home-title" aria-busy="true">
+            <div class="section-heading"><h2 id="owner-home-title">Owner home</h2></div>
+            <div data-owner-home-content role="status" aria-live="polite"><p class="empty">Loading tenant overview…</p></div>
+        </section>
+
         <section id="tenants">
             <div class="section-heading">
                 <h2>Tenant health</h2>
@@ -39,11 +45,11 @@
         <section id="workspaces">
             <div class="section-heading">
                 <h2>Workspaces</h2>
-                <button type="button" class="primary" data-action="new-manifest" disabled>New manifest</button>
+                <button type="button" class="primary" data-action="new-manifest" hidden disabled>New manifest</button>
             </div>
             <div id="workspace-results" aria-busy="true"><p class="empty">Loading workspaces…</p></div>
 
-            <details id="manifest-editor" class="editor">
+            <details id="manifest-editor" class="editor" hidden>
                 <summary>Manifest editor</summary>
                 <form id="manifest-form">
                     <p>Use a SharePoint manifest to describe the desired workspace. Save it before requesting a plan.</p>
@@ -98,7 +104,27 @@
             </details>
         </section>
 
-        <section id="packages">
+        <section id="baselines" data-baselines aria-labelledby="baselines-title">
+            <div class="section-heading"><h2 id="baselines-title">Baseline operations</h2></div>
+            <p>Preview a reusable workspace template for selected tenants. Preparing creates separate pending manifests; each tenant must approve its manifest before reconciliation.</p>
+            <div data-baseline-status role="status" aria-live="polite" class="notice" hidden></div>
+            <div data-baseline-error role="alert" class="notice error" hidden></div>
+            <form data-baseline-form>
+                <label>Workspace template
+                    <select name="templateId" required disabled><option value="">Select a tenant first</option></select>
+                </label>
+                <div data-baseline-targets class="baseline-targets" aria-label="Select tenants and configure their workspaces">
+                    <p class="empty">Loading tenant list…</p>
+                </div>
+                <div class="actions">
+                    <button type="submit" class="primary" data-baseline-preview disabled>Preview selected tenants</button>
+                    <button type="button" class="primary" data-baseline-prepare hidden disabled>Prepare valid tenant manifests</button>
+                </div>
+            </form>
+            <div data-baseline-results aria-live="polite"></div>
+        </section>
+
+        <section id="packages" data-owner-only hidden>
                 <div class="section-heading"><h2>SPFx packages</h2></div>
                 <div id="package-results" aria-busy="true"><p class="empty">Loading packages…</p></div>
                 <details id="upload-editor" class="editor">
@@ -146,6 +172,18 @@
 
         <section id="audit">
             <div class="section-heading"><h2>Audit log</h2></div>
+            <form id="audit-filter-form" class="audit-filters">
+                <label>Tenant
+                    <select id="audit-tenant-filter"><option value="">All visible tenants</option></select>
+                </label>
+                <label>From (local time)<input id="audit-from" type="datetime-local" step="1" /></label>
+                <label>To, exclusive (local time)<input id="audit-to" type="datetime-local" step="1" /></label>
+                <div class="actions">
+                    <button type="submit">Filter audit log</button>
+                    <a id="audit-export-link" class="button" hidden>Download CSV</a>
+                </div>
+            </form>
+            <p class="quiet">Exports include records from the start time up to, but not including, the end time.</p>
             <div id="audit-results" aria-busy="true"><p class="empty">Loading audit records…</p></div>
         </section>
     </main>

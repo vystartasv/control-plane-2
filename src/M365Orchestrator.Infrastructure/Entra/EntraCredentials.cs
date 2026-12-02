@@ -1,10 +1,10 @@
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
-using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 
 namespace M365Orchestrator.Infrastructure.Entra;
 
@@ -51,6 +51,14 @@ public sealed class EntraCredentials : IDisposable
 
     public string CreateAssertion(string audience) => Sign(audience).Assertion;
 
+    internal string ActiveSlot { get { lock (sync) return GetActive().Slot; } }
+
+    internal (X509Certificate2 Certificate, string KeyId) LoadCertificateForSlot(string slot)
+    {
+        var selected = LoadCertificate(ParseSlot(slot));
+        return (selected.Certificate, selected.KeyId);
+    }
+
     internal (string KeyId, string Assertion) Sign(string audience)
     {
         lock (sync)
@@ -75,26 +83,19 @@ public sealed class EntraCredentials : IDisposable
     private string CreateAssertion(SigningCertificate selected, string audience)
     {
         var now = DateTimeOffset.UtcNow;
-        var header = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string>
+        var handler = new JsonWebTokenHandler();
+        return handler.CreateToken(new SecurityTokenDescriptor
         {
-            ["alg"] = "PS256",
-            ["typ"] = "JWT",
-            ["x5t#S256"] = selected.KeyId
+            Issuer = ClientId,
+            Audience = audience,
+            IssuedAt = now.UtcDateTime,
+            NotBefore = now.AddSeconds(-30).UtcDateTime,
+            Expires = now.AddMinutes(5).UtcDateTime,
+            Claims = new Dictionary<string, object> { ["sub"] = ClientId, ["jti"] = Guid.NewGuid().ToString("N") },
+            AdditionalHeaderClaims = new Dictionary<string, object> { ["x5t#S256"] = selected.KeyId },
+            SigningCredentials = new SigningCredentials(new X509SecurityKey(selected.Certificate),
+                SecurityAlgorithms.RsaSsaPssSha256)
         });
-        var claims = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            aud = audience,
-            iss = ClientId,
-            sub = ClientId,
-            jti = Guid.NewGuid(),
-            iat = now.ToUnixTimeSeconds(),
-            nbf = now.AddSeconds(-30).ToUnixTimeSeconds(),
-            exp = now.AddMinutes(5).ToUnixTimeSeconds()
-        });
-        var body = $"{Base64Url.EncodeToString(header)}.{Base64Url.EncodeToString(claims)}";
-        using var key = selected.Certificate.GetRSAPrivateKey()!;
-        var signature = key.SignData(Encoding.ASCII.GetBytes(body), HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
-        return $"{body}.{Base64Url.EncodeToString(signature)}";
     }
 
     public static string TokenEndpoint(string tenant) => $"{LoginOrigin}/{tenant}/oauth2/v2.0/token";

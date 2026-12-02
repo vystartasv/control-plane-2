@@ -6,6 +6,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="PnP.Core.Admin" Version="1.19.0" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
+    <PackageReference Include="Microsoft.IdentityModel.Tokens" Version="8.23.0" />
     <ProjectReference Include="../M365Orchestrator.Domain/M365Orchestrator.Domain.csproj" />
     <ProjectReference Include="../M365Orchestrator.Infrastructure/M365Orchestrator.Infrastructure.csproj" />
   </ItemGroup>

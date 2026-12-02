@@ -1,3 +1,3 @@
 @page "/admin"
-@attribute [Authorize(Policy = EntraWebAuth.Owner)]
+@attribute [Authorize(Policy = EntraWebAuth.TenantViewer)]
 <Portal />

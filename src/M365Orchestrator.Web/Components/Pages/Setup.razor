@@ -8,6 +8,10 @@
     <p>Create the Owner account first. Connect Microsoft 365 whenever you’re ready.</p>
     <div id="setup-error" class="notice error" role="alert" hidden></div>
     <div id="setup-status" class="notice" role="status" hidden></div>
+    <div id="mfa-session-reset" class="notice" hidden>
+        Your current session predates authenticator verification. Sign in again to set up or verify MFA.
+        <button id="mfa-sign-out" type="button">Sign out and continue</button>
+    </div>
     <p id="entra-signin" hidden><a class="button" href="/auth/signin">Sign in with Microsoft Entra</a></p>
 
     <section id="setup-login" class="editor">
@@ -24,6 +28,7 @@
             <label>Owner email<input name="email" type="email" autocomplete="email" required /></label>
             <label id="current-password-field">Current password<input name="currentPassword" type="password" autocomplete="current-password" /></label>
             <label>New password<input name="password" type="password" autocomplete="new-password" minlength="14" required /></label>
+            <p>Use at least 14 characters. Password manager-generated passwords are fine; no symbol or character mix is required.</p>
             <label>Confirm new password<input name="confirmPassword" type="password" autocomplete="new-password" minlength="14" required /></label>
             <button class="primary" type="submit">Create Owner account</button>
         </form>
@@ -38,6 +43,30 @@
             <p>Microsoft sign-in is linked and verified. You can disable local password sign-in.</p>
             <button type="submit">Disable local password sign-in</button>
         </form>
+    </section>
+
+    <section id="setup-mfa" class="editor" hidden>
+        <h2 id="mfa-title">Secure the Owner account</h2>
+        <div id="mfa-enrollment" hidden>
+            <p>Set up an authenticator app before continuing. Add this account manually with the key below, then enter the current six-digit code.</p>
+            <p><strong>Account:</strong> <span id="mfa-account"></span></p>
+            <label>Authenticator setup key<input id="mfa-key" readonly autocomplete="off" /></label>
+        </div>
+        <form id="mfa-code-form">
+            <label>Authenticator code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" required /></label>
+            <button class="primary" type="submit">Verify and continue</button>
+        </form>
+        <button id="show-recovery-form" type="button">Use a recovery code</button>
+        <form id="mfa-recovery-form" hidden>
+            <label>Recovery code<input name="code" autocomplete="off" required /></label>
+            <button type="submit">Verify recovery code</button>
+        </form>
+        <div id="recovery-codes" class="notice" role="status" hidden>
+            <h3>Save your recovery codes</h3>
+            <p>Each code works once. Store them somewhere safe; they won’t be shown again.</p>
+            <pre id="recovery-code-list"></pre>
+            <button id="recovery-codes-saved" type="button">I’ve saved these codes</button>
+        </div>
     </section>
 
     <section id="setup-certificate" class="editor" hidden>

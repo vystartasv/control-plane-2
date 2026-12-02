@@ -40,6 +40,8 @@ public sealed class WorkloadRegistry(IEnumerable<IM365WorkloadProvider> provider
     private readonly Dictionary<string, IM365WorkloadProvider> workloads =
         providers.ToDictionary(provider => provider.WorkloadType, StringComparer.Ordinal);
 
+    public IReadOnlyCollection<IM365WorkloadProvider> All => workloads.Values;
+
     public IM365WorkloadProvider Get(string type) => workloads.TryGetValue(type, out var provider)
         ? provider
         : throw new ArgumentException("Unsupported workload.");

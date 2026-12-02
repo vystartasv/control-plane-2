@@ -8,9 +8,11 @@ This status follows the supplied v6 specification pack and describes the impleme
 | --- | --- |
 | Zero-config Compose startup | Implemented. Compose generates and persists a PostgreSQL credential, starts locally without Entra values, and supports optional Caddy HTTPS. |
 | Advisory-locked schema migration | Implemented by the one-shot migrator before web and worker start. |
-| Bootstrap operator and credential upgrade | Implemented with a generated one-time password, PBKDF2 hash, forced password rotation, Entra account linking, and local-password disablement. |
+| Bootstrap operator and credential upgrade | Implemented with ASP.NET Core Identity EF stores, `UserManager`, `SignInManager`, the framework password hasher and lockout, a generated one-time password, forced password rotation, an Identity Owner role, Entra account linking, and local-password disablement. |
 | `/setup` wizard | Implemented for credential setup, certificate generation or existing PFX upload, public `.cer` download, Entra token verification, and persisted setup completion. Uploaded PFX keys are re-exported with a generated password encrypted in `system_settings`. |
 | Entra consent and onboarding | The setup wizard supports the Owner’s Entra app registration, certificate, and token test. Customer self-service onboarding is deferred; connect and manage tenants from the single Owner admin workspace. |
+
+Authentication uses ASP.NET Core Identity for local accounts, password hashing, lockout, cookies, and roles; ASP.NET Core OpenID Connect middleware for Entra sign-in; and MSAL for app-only token acquisition and caching. The certificate assertion needed by OIDC code redemption is serialized and signed by Microsoft IdentityModel. The customer admin-consent callback keeps its application-specific one-time, tenant-bound state validation.
 
 ## WP2 — App Catalog and rollout
 
@@ -39,11 +41,11 @@ This status follows the supplied v6 specification pack and describes the impleme
 | Dynamic settings and certificate rotation | Implemented for database-backed notification, scope, scheduler, and demo settings; encrypted secrets; and generate, verify, activate, and retire certificate slots. Workers reload persistent settings before processing each job. |
 | Demo mode | Implemented for evaluation banner, tenant workspace and hourly job limits, configurable tenant lifetime, expiration, and expired manifest/job/audit cleanup. |
 | Metrics and operations | Implemented for `/healthz`, aggregate `/metrics`, setup, requests, attestation, and governance reports. |
-| README and verification | Linux .NET 10 Release build and all 32 tests pass. The SPFx package builds successfully; its production dependency audit reports no vulnerabilities. Earlier local Compose health/setup/metrics smoke checks pass. No live M365 tenant deployment has been validated in this checkout. |
+| README and verification | The current .NET 10 Release build passes with 0 warnings. The current local test run passes 28 tests; 4 are skipped because Redis is unavailable or macOS cannot import the test certificate. A disposable local PostgreSQL run applied and rolled back the Identity migration; ASP.NET Core Identity verified the converted legacy password hash, and rollback restored the original hash. Earlier local Compose health/setup/metrics smoke checks pass. No live M365 tenant deployment has been validated in this checkout. |
 
 ## Release verification
 
-The v6 migrations add settings, local-admin, template, governance, and app-managed owner tracking schema. Their `Up` paths are additive and have been applied only to disposable local test schemas (and the earlier v6 migration to the local Compose database).
+The v6 migrations add settings, local-admin, template, governance, and app-managed owner tracking schema. The Identity migration also adds framework tables/columns and converts validated legacy PBKDF2 hashes to ASP.NET Core Identity format while preserving passwords. The migration was tested on a disposable local PostgreSQL database; no production migration was applied in this checkout.
 
 | Release evidence | Result |
 | --- | --- |

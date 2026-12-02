@@ -27,7 +27,8 @@ if (form) {
         const resultAlias = alias.value;
         availabilityTimer = setTimeout(async () => {
             try {
-                const response = await fetch(`/api/v1/requests/alias/${encodeURIComponent(item.id)}/${encodeURIComponent(alias.value)}`, { credentials: "same-origin" });
+                const tenantId = form.elements.namedItem("tenantId").value;
+                const response = await fetch(`/api/v1/requests/alias/${encodeURIComponent(item.id)}/${encodeURIComponent(alias.value)}?tenantId=${encodeURIComponent(tenantId)}`, { credentials: "same-origin" });
                 const result = await response.json();
                 if (!response.ok) throw new Error(result.error || "SharePoint alias check failed.");
                 if (version === previewVersion && item.id === templateSelect.value && alias.value === resultAlias)

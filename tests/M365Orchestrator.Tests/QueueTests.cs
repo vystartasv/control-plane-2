@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
 using M365Orchestrator.Domain;
 using M365Orchestrator.Infrastructure;
@@ -23,6 +24,69 @@ public sealed class QueueTests
         Assert.True(RetryPolicy.IsTenantAuthorizationFailure(new WorkloadHttpException("Denied", HttpStatusCode.Forbidden)));
         Assert.True(RetryPolicy.IsTenantAuthorizationFailure(new TenantAuthorizationException()));
         Assert.False(RetryPolicy.IsTenantAuthorizationFailure(new WorkloadHttpException("Throttled", HttpStatusCode.TooManyRequests)));
+    }
+
+    [Fact]
+    public void OperationalNoticesRequireAllowlistedDestinationsAndCarryTenantContext()
+    {
+        var tenant = new Tenant
+        {
+            TenantName = "Operations tenant", EntraTenantId = Guid.NewGuid(),
+            DefaultApproversJson = "[\"owner@example.invalid\"]"
+        };
+        var job = new Job { TenantId = tenant.Id, JobType = JobTypes.Onboard };
+        var values = new Dictionary<string, string?>
+        {
+            ["Entra:PublicOrigin"] = "https://orchestrator.example",
+            ["Notifications:ApproverWebhookUrl"] = "https://hooks.example/ops",
+            ["Notifications:AllowedWebhookUrls:0"] = "https://hooks.example/ops",
+            ["Notifications:AllowedEmailRecipients:0"] = "owner@example.invalid",
+            ["Notifications:SmtpHost"] = "smtp.example",
+            ["Notifications:SmtpPort"] = "587",
+            ["Notifications:SmtpUsername"] = "user",
+            ["Notifications:SmtpPassword"] = "secret",
+            ["Notifications:FromAddress"] = "orchestrator@example.invalid"
+        };
+        var config = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+
+        var notices = OperationalNotifications.Build(tenant, job, "failed_terminal", "Consent is missing.", config);
+
+        Assert.Equal(2, notices.Count);
+        var webhook = Assert.IsType<OperationalWebhookPayload>(Assert.Single(notices, notice => notice.JobType == "NOTIFY_WEBHOOK").Payload);
+        Assert.Equal(tenant.Id, webhook.TenantId);
+        Assert.Equal(tenant.EntraTenantId, webhook.EntraTenantId);
+        Assert.Equal("Operations tenant", webhook.TenantName);
+        Assert.Equal(job.Id, webhook.SourceJobId);
+        Assert.Equal(JobTypes.Onboard, webhook.SourceJobType);
+        Assert.Equal("health_check_error", webhook.Event);
+        Assert.Equal("failed_terminal", webhook.Status);
+        Assert.Equal("https://orchestrator.example/admin#jobs", webhook.AdminUrl);
+        Assert.Equal(new[] { "owner@example.invalid" }, webhook.Recipients);
+
+        var email = Assert.IsType<OperationalEmailPayload>(Assert.Single(notices, notice => notice.JobType == "NOTIFY_EMAIL").Payload);
+        Assert.Equal(new[] { "owner@example.invalid" }, email.Recipients);
+        Assert.Contains(tenant.Id.ToString("D"), email.Body);
+        Assert.Contains(tenant.EntraTenantId.ToString("D"), email.Body);
+        Assert.Contains(job.Id.ToString("D"), email.Body);
+        Assert.Contains("Consent is missing.", email.Body);
+        Assert.Contains("https://orchestrator.example/admin#jobs", email.Body);
+        Assert.DoesNotContain("secret", JsonSerializer.Serialize(email));
+    }
+
+    [Fact]
+    public void OperationalNoticesSkipRetriesRecursiveFailuresAndUnallowlistedTargets()
+    {
+        var tenant = new Tenant { TenantName = "Tenant", DefaultApproversJson = "[]" };
+        var job = new Job { TenantId = tenant.Id, JobType = JobTypes.Reconcile };
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Notifications:ApproverWebhookUrl"] = "https://hooks.example/not-allowed"
+        }).Build();
+
+        Assert.Empty(OperationalNotifications.Build(tenant, job, "failed_retriable", "Temporary", config));
+        Assert.Empty(OperationalNotifications.Build(tenant, new Job { TenantId = tenant.Id, JobType = "NOTIFY_WEBHOOK" },
+            "failed_terminal", "Delivery failed", config));
+        Assert.Empty(OperationalNotifications.Build(tenant, job, "failed_terminal", "Failure", config));
     }
 
     [Fact]

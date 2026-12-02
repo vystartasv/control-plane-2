@@ -1,7 +1,10 @@
 const portal = document.querySelector("[data-portal]");
 const byId = (id) => document.getElementById(id);
 const control = (form, name) => form.elements.namedItem(name);
-const operator = portal?.dataset.operator === "true";
+let operator = false;
+let canOperateTenants = false;
+let canApproveTenants = false;
+const portfolio = () => operator || tenants.length > 1;
 const formatDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const retryable = new Set(["failed_terminal", "failed_retriable", "dead_letter"]);
 const jobNames = {
@@ -140,8 +143,16 @@ function knownTenant(id) {
     return tenantName(tenants.find((tenant) => tenant.id === id));
 }
 
+function canOperateTenant(id) {
+    return operator || tenants.find((tenant) => tenant.id === id)?.canOperate === true;
+}
+
+function canApproveTenant(id) {
+    return operator || tenants.find((tenant) => tenant.id === id)?.canApprove === true;
+}
+
 function filterTenant() {
-    return operator ? byId("tenant-filter").value : tenants[0]?.id;
+    return portfolio() ? byId("tenant-filter").value : tenants[0]?.id;
 }
 
 function renderTenants() {
@@ -160,7 +171,7 @@ function renderTenants() {
         ]);
         entry.append(heading, facts);
         if (tenant.lastError) entry.append(element("p", tenant.lastError, "inline-error"));
-        entry.append(actions(
+        if (canOperateTenant(tenant.id)) entry.append(actions(
             action("Queue health check", "health", tenant.id, tenant.consentStatus === "suspended"),
             action("Queue drift scan", "drift", tenant.id, !active),
             action("Capture template", "capture", tenant.id, !active)
@@ -171,15 +182,16 @@ function renderTenants() {
             entry.append(report);
         }
         const access = element("div", null, "record-grid");
-        for (const [title, value] of [["Granted permissions", tenant.grantedScopesJson], ["Discovered themes", tenant.discoveredThemesJson]]) {
+        for (const [title, value] of [["Discovered themes", tenant.discoveredThemesJson]]) {
             const data = model(value);
             const content = data && Object.keys(data).length ? json(data) : element("p", "None discovered.", "quiet");
             access.append(disclosure(title, content));
         }
+        access.append(permissionRegister(tenant));
         entry.append(access);
         return entry;
     });
-    render("tenant-results", records, operator ? "No tenants are connected yet."
+    render("tenant-results", records, operator || canViewTenants() ? "No assigned tenants are available."
         : session.isCustomerAdmin ? "Connect your Microsoft 365 tenant to discover its SharePoint settings."
             : "A customer administrator can connect this tenant.");
     const approverForm = byId("approvers-form");
@@ -195,39 +207,157 @@ function renderTenants() {
     }
 }
 
+function permissionRegister(tenant) {
+    const details = element("details", null, "record");
+    details.append(element("summary", "Permissions and consent"));
+    const content = element("div");
+    content.append(element("p", "Expand to review recorded tenant grants, workload requirements, and package requests separately.", "quiet"));
+    details.append(content);
+    let loaded = false;
+    details.addEventListener("toggle", async () => {
+        if (!details.open || loaded) return;
+        loaded = true;
+        content.append(element("p", "Loading permission register…", "quiet"));
+        try {
+            const register = await request(`/tenants/${encodeURIComponent(tenant.id)}/permission-register`);
+            content.replaceChildren(recordList([
+                ["Consent status", label(register.consentStatus)],
+                ["Last consent", date(register.lastConsentAt)],
+                ["Grant observation", label(register.grantObservationStatus)],
+                ["Grants observed as of", date(register.grantsAsOf)]
+            ]));
+            const grantsHeading = element("h4", "Observed tenant grants");
+            content.append(grantsHeading);
+            if (register.grantObservationStatus !== "observed")
+                content.append(element("p", register.grantObservationStatus === "invalid"
+                    ? "Stored grant data could not be read." : "No grant snapshot is available yet. Run tenant onboarding or a health check to refresh it.", "quiet"));
+            else if (register.observedGrants.length)
+                content.append(table("Observed tenant grants", ["Resource", "Permission"], register.observedGrants
+                    .map((grant) => [grant.resource, grant.scope])));
+            else content.append(element("p", "No application grants were recorded in this observation.", "quiet"));
+
+            const requiredHeading = element("h4", "Required by enabled workloads");
+            content.append(requiredHeading);
+            for (const workload of register.requiredPermissionsByWorkload) {
+                const group = element("details", null, "record");
+                group.append(element("summary", `${label(workload.workloadType)} requirements`),
+                    element("p", workload.feature, "quiet"));
+                const list = element("ul");
+                workload.permissions.forEach((permission) => list.append(element("li", permission)));
+                group.append(list);
+                content.append(group);
+            }
+
+            const packageHeading = element("h4", "SPFx package permission requests");
+            content.append(packageHeading);
+            if (!register.packageRequestCatalogAvailable) {
+                content.append(element("p", "The package request catalog is available to the Owner. Package requests are separate from grants observed in this tenant.", "quiet"));
+            } else if (!register.packagePermissionRequests.length) {
+                content.append(element("p", "Package requests are not evidence of grants in this tenant.", "quiet"));
+                content.append(element("p", "No package permission requests are recorded.", "quiet"));
+            } else {
+                content.append(element("p", "Package requests are not evidence of grants in this tenant.", "quiet"));
+                for (const packageRequest of register.packagePermissionRequests) {
+                    const group = element("details", null, "record");
+                    group.append(element("summary", `${packageRequest.name} ${packageRequest.version}`),
+                        element("p", packageRequest.approvedAt ? `Package permissions approved ${date(packageRequest.approvedAt)}.` : "Package permissions are not approved.", "quiet"));
+                    const list = element("ul");
+                    packageRequest.permissions.forEach((permission) => list.append(element("li",
+                        `${permission.resource || "Resource"}: ${permission.scope || "Permission"}`)));
+                    group.append(list);
+                    content.append(group);
+                }
+            }
+        } catch (error) {
+            loaded = false;
+            content.replaceChildren(element("p", error.message || "The permission register could not be loaded.", "inline-error"));
+        }
+    });
+    return details;
+}
+
 function fillTenantSelects() {
     const preferred = filterTenant();
     for (const select of portal.querySelectorAll(".tenant-select")) {
         const value = select.value || preferred;
-        const available = tenants.filter((tenant) => select.hasAttribute("data-include-inactive") || tenant.consentStatus === "active");
+        const scoped = ["manifest-form", "capture-form"].includes(select.closest("form")?.id)
+            ? tenants.filter((tenant) => canOperateTenant(tenant.id)) : tenants;
+        const available = scoped.filter((tenant) => select.hasAttribute("data-include-inactive") || tenant.consentStatus === "active");
         select.replaceChildren(...available.map((tenant) => new Option(tenantName(tenant), tenant.id)));
         if (available.some((tenant) => tenant.id === value)) select.value = value;
     }
-    const hasActive = tenants.some((tenant) => tenant.consentStatus === "active");
-    portal.querySelector('[data-action="new-manifest"]').disabled = !hasActive;
-    byId("manifest-form").querySelector('[type="submit"]').disabled = !hasActive;
+    const auditTenant = byId("audit-tenant-filter");
+    if (auditTenant) {
+        const value = auditTenant.value || preferred || "";
+        auditTenant.replaceChildren(new Option("All visible tenants", ""),
+            ...tenants.map((tenant) => new Option(tenantName(tenant), tenant.id)));
+        if (tenants.some((tenant) => tenant.id === value)) auditTenant.value = value;
+        updateAuditExportLink();
+    }
+    const hasActive = tenants.some((tenant) => tenant.consentStatus === "active" && canOperateTenant(tenant.id));
+    const newManifest = portal.querySelector('[data-action="new-manifest"]');
+    if (newManifest) {
+        newManifest.hidden = !canOperateTenants;
+        newManifest.disabled = !canOperateTenants || !hasActive;
+    }
+    const manifestSubmit = byId("manifest-form").querySelector('[type="submit"]');
+    if (manifestSubmit) manifestSubmit.disabled = !canOperateTenants || !hasActive;
+    byId("manifest-editor").hidden = !canOperateTenants;
+    byId("lifecycle-editor").hidden = !canOperateTenants;
+    byId("capture-editor").hidden = !canOperateTenants;
     const upload = byId("upload-form");
     if (upload) upload.querySelector('[type="submit"]').disabled = tenants.length === 0;
+}
+
+function auditDateRange() {
+    const fromValue = byId("audit-from")?.value || "";
+    const toValue = byId("audit-to")?.value || "";
+    if (!fromValue && !toValue) return { from: null, to: null };
+    if (!fromValue || !toValue) return { error: "Enter both audit date and time values." };
+    const start = new Date(fromValue);
+    const end = new Date(toValue);
+    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || start >= end)
+        return { error: "The audit end time must be later than the start time." };
+    return { from: start.toISOString(), to: end.toISOString() };
+}
+
+function updateAuditExportLink() {
+    const link = byId("audit-export-link");
+    if (!link) return;
+    const range = auditDateRange();
+    const tenantId = byId("audit-tenant-filter")?.value;
+    link.hidden = Boolean(range.error || !range.from || !range.to || !tenantId);
+    if (!link.hidden) link.href = `/api/v1/tenants/${encodeURIComponent(tenantId)}/audit-export.csv?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`;
 }
 
 function renderWorkspaces() {
     const rows = manifests.map((manifest) => {
         const active = tenants.some((tenant) => tenant.id === manifest.tenantId && tenant.consentStatus === "active");
-        return [
+        const rowActions = [];
+        if (canOperateTenant(manifest.tenantId)) rowActions.push(action("Edit", "edit", manifest.id),
+            action("Plan", "plan", manifest.id, !active),
+            action("Reconcile", "reconcile", manifest.id, !active || manifest.approvalStatus !== "approved"),
+            action("Lifecycle", "lifecycle", manifest.id));
+        if (canOperateTenant(manifest.tenantId) && manifest.approvalStatus === "approved")
+            rowActions.push(action("Attest", "attest", manifest.id, manifest.lifecycleState === "archived"));
+        if (canApproveTenant(manifest.tenantId) && manifest.approvalStatus === "pending_approval")
+            rowActions.push(action("Approve", "approve-manifest", manifest.id), action("Reject", "reject-manifest", manifest.id));
+        const row = [
             recordTitle(manifest.resourceAlias, sharePointLink(manifest.targetResourceUri)),
-            ...(operator ? [knownTenant(manifest.tenantId)] : []),
+            ...(portfolio() ? [knownTenant(manifest.tenantId)] : []),
             status(manifest.approvalStatus), status(manifest.lastDriftStatus), label(manifest.ring),
-            recordTitle(label(manifest.lifecycleState), manifest.reviewDueAt ? "Review " + date(manifest.reviewDueAt) : null),
-            actions(action("Edit", "edit", manifest.id),
-                action("Attest", "attest", manifest.id, manifest.approvalStatus !== "approved" || manifest.lifecycleState === "archived"),
-                action("Plan", "plan", manifest.id, !active),
-                action("Reconcile", "reconcile", manifest.id, !active || manifest.approvalStatus !== "approved"),
-                action("Lifecycle", "lifecycle", manifest.id))
+            recordTitle(label(manifest.lifecycleState), manifest.reviewDueAt ? "Review " + date(manifest.reviewDueAt) : null)
         ];
+        if (canOperateTenants || canApproveTenants || operator) row.push(rowActions.length ? actions(...rowActions) : "—");
+        return row;
     });
     render("workspace-results", rows.length ? [table("Workspace manifests", [
-        "Workspace", ...(operator ? ["Tenant"] : []), "Approval", "Drift", "Ring", "Lifecycle", "Actions"
+        "Workspace", ...(portfolio() ? ["Tenant"] : []), "Approval", "Drift", "Ring", "Lifecycle", ...(canOperateTenants || canApproveTenants || operator ? ["Actions"] : [])
     ], rows)] : [], "No workspace manifests in this view. Create a manifest or capture an existing site.");
+}
+
+function canViewTenants() {
+    return Boolean(session?.canViewTenants);
 }
 
 function recordTitle(title, detail) {
@@ -271,12 +401,12 @@ function renderPackages() {
 function renderJobs(jobs) {
     const rows = jobs.map((job) => [
         recordTitle(jobNames[job.jobType] || label(job.jobType), label(job.mode)),
-        ...(operator ? [knownTenant(job.tenantId)] : []), status(job.status), String(job.attempts), date(job.createdAt),
+        ...(portfolio() ? [knownTenant(job.tenantId)] : []), status(job.status), String(job.attempts), date(job.createdAt),
         actions(action("View result", "job", job.id),
-            ...(retryable.has(job.status) ? [action("Retry", "retry", job.id)] : []))
+        ...(canOperateTenant(job.tenantId) && retryable.has(job.status) ? [action("Retry", "retry", job.id)] : []))
     ]);
     render("job-results", rows.length ? [table("Jobs", [
-        "Job", ...(operator ? ["Tenant"] : []), "Status", "Attempts", "Queued", "Actions"
+        "Job", ...(portfolio() ? ["Tenant"] : []), "Status", "Attempts", "Queued", "Actions"
     ], rows)] : [], "No jobs match the current filters.");
 }
 
@@ -331,27 +461,40 @@ async function load() {
     for (const panel of pending) panel.setAttribute("aria-busy", "true");
     try {
         session ??= await request("/session");
+        operator = Boolean(session.isOperator);
+        canOperateTenants = Boolean(session.canOperateTenants || operator);
+        canApproveTenants = Boolean(session.canApproveTenants || operator);
+        for (const section of portal.querySelectorAll("[data-owner-only]")) section.hidden = !operator;
         const available = await request("/tenants");
         if (version !== loadVersion) return;
-        tenants = operator ? available : available.filter((tenant) => tenant.entraTenantId === session.entraTenantId);
+        tenants = available;
         const filter = byId("tenant-filter");
         if (filter) {
             const selected = filter.value;
             filter.replaceChildren(new Option("All tenants", ""), ...tenants.map((tenant) => new Option(tenantName(tenant), tenant.id)));
             if (tenants.some((tenant) => tenant.id === selected)) filter.value = selected;
+            filter.closest(".scope-field").hidden = !portfolio();
         }
         renderTenants();
         fillTenantSelects();
         const tenantId = filterTenant();
         const scopeQuery = new URLSearchParams(tenantId ? { tenantId } : {});
         const jobQuery = new URLSearchParams(scopeQuery);
+        const auditTenantId = byId("audit-tenant-filter")?.value || tenantId;
+        const auditQuery = new URLSearchParams(auditTenantId ? { tenantId: auditTenantId } : {});
+        const range = auditDateRange();
+        if (range.error) throw new Error(range.error);
+        if (range.from && range.to) {
+            auditQuery.set("from", range.from);
+            auditQuery.set("to", range.to);
+        }
         const selectedStatus = byId("job-filter").value;
         if (selectedStatus) jobQuery.set("status", selectedStatus);
-        const emptyCustomer = !operator && !tenantId;
+        const emptyCustomer = !operator && tenants.length === 0;
         const [workspaceList, jobs, logs, packageList] = await Promise.all([
             emptyCustomer ? [] : request("/manifests?" + scopeQuery),
             emptyCustomer ? [] : request("/jobs?" + jobQuery),
-            emptyCustomer ? [] : request("/audit-logs?" + scopeQuery),
+            emptyCustomer ? [] : request("/audit-logs?" + auditQuery),
             operator ? request("/packages") : []
         ]);
         if (version !== loadVersion) return;
@@ -552,6 +695,7 @@ async function click(button, name, id) {
             break;
         case "approve-manifest":
         case "reject-manifest":
+            currentManifest = manifest;
             await run(button, async () => {
                 const approve = name === "approve-manifest";
                 currentManifest = await post("/manifests/" + currentManifest.id + "/approval",
@@ -637,6 +781,21 @@ if (portal) {
     byId("manifest-json").addEventListener("input", showApproval);
     byId("manifest-form").addEventListener("change", showApproval);
     byId("job-filter").addEventListener("change", () => void run(null, load, false));
+    byId("audit-filter-form")?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const range = auditDateRange();
+        if (range.error) {
+            notice(range.error, true);
+            return;
+        }
+        void run(event.submitter, load, false);
+    });
+    byId("audit-tenant-filter")?.addEventListener("change", () => {
+        updateAuditExportLink();
+        void run(null, load, false);
+    });
+    for (const input of [byId("audit-from"), byId("audit-to")])
+        input?.addEventListener("input", updateAuditExportLink);
     byId("tenant-filter")?.addEventListener("change", () => {
         currentJob = null;
         byId("job-detail").replaceChildren();
