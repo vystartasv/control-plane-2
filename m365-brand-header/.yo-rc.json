@@ -1,0 +1,23 @@
+{
+  "@microsoft/generator-sharepoint": {
+    "whichFolder": "subdir",
+    "solutionName": "m365-brand-header",
+    "environment": "spo",
+    "packageManager": "npm",
+    "useGulp": false,
+    "componentType": "extension",
+    "extensionType": "ApplicationCustomizer",
+    "template": "none",
+    "componentName": "M365BrandHeader",
+    "componentDescription": "Adds a branded header to governed client workspaces",
+    "plusBeta": false,
+    "isCreatingSolution": true,
+    "nodeVersion": "22.22.1",
+    "sdksVersions": {},
+    "version": "1.24.2",
+    "libraryName": "m-365-brand-header",
+    "libraryId": "5faf6572-bf17-4050-8319-55c05bda365f",
+    "solutionShortDescription": "m365-brand-header description",
+    "skipFeatureDeployment": true
+  }
+}

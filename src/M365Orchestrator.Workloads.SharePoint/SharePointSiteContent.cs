@@ -12,7 +12,8 @@ namespace M365Orchestrator.Workloads.SharePoint;
 
 public sealed partial class SharePointWorkloadProvider
 {
-    private static async Task ReconcileAccessAsync(PnPContext site, ISiteCollectionProperties properties,
+    private async Task ReconcileAccessAsync(TenantContext tenant, WorkspaceManifest manifest, string? initialManagedOwner,
+        PnPContext site, ISiteCollectionProperties properties,
         VanityUrlOptions vanity, AccessControl? access, List<string> owners, bool apply, List<Change> changes,
         CancellationToken ct)
     {
@@ -28,19 +29,47 @@ public sealed partial class SharePointWorkloadProvider
             }
             Record(changes, "sharing", "update", site.Uri.AbsoluteUri, before.ToString(), sharing);
         }
-        if (owners.Count != 0)
+        if (owners.Count != 0 || initialManagedOwner is not null)
         {
             await site.Web.LoadAsync(w => w.AssociatedOwnerGroup);
             var group = site.Web.AssociatedOwnerGroup;
-            await group.Users.LoadAsync(u => u.LoginName);
-            var existing = group.Users.AsRequested().Select(u => u.LoginName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            await group.Users.LoadAsync(u => u.Id, u => u.LoginName, u => u.UserPrincipalName);
+            var existing = group.Users.AsRequested().ToDictionary(u => u.LoginName, StringComparer.OrdinalIgnoreCase);
+            var managed = (JsonSerializer.Deserialize<string[]>(manifest.ManagedOwnersJson) ?? [])
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (initialManagedOwner is not null) managed.Add(OwnerLogin(initialManagedOwner));
             foreach (var owner in owners.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 ct.ThrowIfCancellationRequested();
-                var login = $"i:0#.f|membership|{owner}";
-                if (existing.Contains(login)) continue;
-                if (apply) await group.AddUserAsync(login);
+                var login = OwnerLogin(owner);
+                if (existing.ContainsKey(login)) continue;
+                if (apply)
+                {
+                    await group.AddUserAsync(login);
+                    managed.Add(login);
+                    await SaveManagedOwnersAsync(manifest, managed, ct);
+                }
                 Record(changes, "owner", "update", site.Uri.AbsoluteUri, after: new { owner });
+            }
+            var wanted = owners.Select(OwnerLogin).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var stale = managed.Where(login => !wanted.Contains(login)).ToArray();
+            if (stale.Length != 0)
+            {
+                var required = access.EnforceMinimumOwners ? access.MinimumOwners : 1;
+                var remainingOwners = owners.Concat(existing.Where(entry => !stale.Contains(entry.Key, StringComparer.OrdinalIgnoreCase))
+                    .Select(entry => entry.Value.UserPrincipalName).OfType<string>());
+                var health = await CheckOwnerHealthAsync(tenant, remainingOwners.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), ct);
+                if (health.ActiveOwnerCount < required)
+                    throw new InvalidOperationException("Owner removal was paused because the desired active owners are below the configured minimum.");
+                foreach (var login in stale)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (existing.TryGetValue(login, out var user) && apply)
+                        await group.RemoveUserAsync(user.Id);
+                    managed.Remove(login);
+                    if (apply) await SaveManagedOwnersAsync(manifest, managed, ct);
+                    Record(changes, "owner", "delete", site.Uri.AbsoluteUri, before: new { login });
+                }
             }
         }
         if (access.RoleAssignments is not { Length: > 0 } roles) return;

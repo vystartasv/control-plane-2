@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Elements xmlns="http://schemas.microsoft.com/sharepoint/">
+    <ClientSideComponentInstance
+        Title="M365BrandHeader"
+        Location="ClientSideExtension.ApplicationCustomizer"
+        ComponentId="b5aa009b-a5a0-491a-91c4-63af6a6bd17f"
+        Properties="{&quot;testMessage&quot;:&quot;Test message&quot;}">
+    </ClientSideComponentInstance>
+</Elements>

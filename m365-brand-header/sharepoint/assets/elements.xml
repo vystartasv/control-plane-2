@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Elements xmlns="http://schemas.microsoft.com/sharepoint/">
+    <CustomAction
+        Title="M365BrandHeader"
+        Location="ClientSideExtension.ApplicationCustomizer"
+        ClientSideComponentId="b5aa009b-a5a0-491a-91c4-63af6a6bd17f"
+        ClientSideComponentProperties="{&quot;title&quot;:&quot;Client workspace&quot;,&quot;subtitle&quot;:&quot;A shared space for your project team&quot;}">
+    </CustomAction>
+</Elements>

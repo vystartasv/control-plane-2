@@ -130,7 +130,8 @@ internal sealed record SharePointManifest(
             PageFileName(x.PageName) && PageLayout(x.LayoutType) && Unique(x.Sections, s => s.SectionKey) &&
             (x.Sections ?? []).All(s => s is not null && Segment(s.SectionKey) && SectionTemplate(s.ZoneTemplate) &&
                 s.WebParts is { Length: > 0 } && s.WebParts.All(w => w is not null && Segment(w.InstanceKey) && w.WebPartId != Guid.Empty &&
-                    w.Properties.ValueKind == JsonValueKind.Object && (w.Column is null || w.Column > 0 && w.Column <= SectionColumns(s.ZoneTemplate)))) &&
+                    w.Properties.ValueKind == JsonValueKind.Object &&
+                    (w.Column is null || w.Column > 0 && w.Column <= SectionColumns(s.ZoneTemplate)))) &&
             Unique((x.Sections ?? []).SelectMany(s => s.WebParts ?? []).ToArray(), w => w.InstanceKey)),
             "Pages require unique names, section keys and web-part instance keys, supported layouts and properties objects.");
         Check((Pages ?? []).Where(x => x is not null).All(x => x.LayoutType != "SingleWebPartAppPage" ||

@@ -1,4 +1,6 @@
 using System.Net.Http.Json;
+using System.Net;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using M365Orchestrator.Domain;
 using Microsoft.Extensions.Caching.Memory;
@@ -61,8 +63,12 @@ internal sealed class EntraTokens(
         using var client = clients.CreateClient(ClientName);
         using var response = await client.PostAsync(endpoint, data, ct);
         if (!response.IsSuccessStatusCode)
+        {
+            if (await IsAuthorizationFailureAsync(response, ct))
+                throw new TenantAuthorizationException();
             throw new WorkloadHttpException("Entra app-only token acquisition failed.", response.StatusCode,
                 response.Headers.RetryAfter?.Delta ?? response.Headers.RetryAfter?.Date - DateTimeOffset.UtcNow);
+        }
         var token = await response.Content.ReadFromJsonAsync<TokenResponse>(cancellationToken: ct);
         if (token is null || string.IsNullOrWhiteSpace(token.AccessToken) || token.ExpiresIn <= 0)
             throw new InvalidOperationException("Entra returned an invalid app-only token response.");
@@ -74,4 +80,24 @@ internal sealed class EntraTokens(
     private sealed record TokenResponse(
         [property: JsonPropertyName("access_token")] string AccessToken,
         [property: JsonPropertyName("expires_in")] int ExpiresIn);
+
+    private static async Task<bool> IsAuthorizationFailureAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            return true;
+        if (response.StatusCode != HttpStatusCode.BadRequest) return false;
+        try
+        {
+            using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            var root = body.RootElement;
+            var code = root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null;
+            var description = root.TryGetProperty("error_description", out var detail) && detail.ValueKind == JsonValueKind.String
+                ? detail.GetString() : null;
+            return code is "invalid_client" or "invalid_grant" or "unauthorized_client"
+                || description?.Contains("AADSTS65001", StringComparison.OrdinalIgnoreCase) == true
+                || description?.Contains("AADSTS700016", StringComparison.OrdinalIgnoreCase) == true
+                || description?.Contains("AADSTS7000215", StringComparison.OrdinalIgnoreCase) == true;
+        }
+        catch (JsonException) { return false; }
+    }
 }

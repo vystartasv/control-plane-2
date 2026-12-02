@@ -20,6 +20,9 @@ public sealed class QueueTests
         Assert.Equal(("dead_letter", TimeSpan.Zero), RetryPolicy.Classify(throttle, 6, 6));
         Assert.Equal(("failed_terminal", TimeSpan.Zero), RetryPolicy.Classify(
             new WorkloadHttpException("Denied", HttpStatusCode.Forbidden), 1, 6));
+        Assert.True(RetryPolicy.IsTenantAuthorizationFailure(new WorkloadHttpException("Denied", HttpStatusCode.Forbidden)));
+        Assert.True(RetryPolicy.IsTenantAuthorizationFailure(new TenantAuthorizationException()));
+        Assert.False(RetryPolicy.IsTenantAuthorizationFailure(new WorkloadHttpException("Throttled", HttpStatusCode.TooManyRequests)));
     }
 
     [Fact]

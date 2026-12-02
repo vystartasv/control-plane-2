@@ -12,6 +12,7 @@ public interface IM365WorkloadProvider
     Task<PlanResult> PlanAsync(TenantContext tenant, WorkspaceManifest manifest, CancellationToken ct);
     Task<ApplyResult> ApplyAsync(TenantContext tenant, WorkspaceManifest manifest, CancellationToken ct);
     Task<JsonElement> CaptureStateAsync(TenantContext tenant, string targetResourceUri, CancellationToken ct);
+    Task<bool> SiteAliasExistsAsync(TenantContext tenant, string alias, CancellationToken ct);
 }
 
 public interface IEntraTokens
@@ -50,6 +51,8 @@ public sealed class WorkloadHttpException(string message, System.Net.HttpStatusC
     public TimeSpan? RetryAfter { get; } = retryAfter;
     public string? RequestId { get; } = requestId;
 }
+
+public sealed class TenantAuthorizationException() : Exception("Microsoft 365 authorization failed. Restore the required application permissions and consent, then retry onboarding.");
 
 public static class JobTypes
 {

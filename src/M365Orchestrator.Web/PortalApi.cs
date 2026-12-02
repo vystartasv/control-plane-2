@@ -75,7 +75,17 @@ internal static class PortalApi
                 entraTenantId = EntraWebAuth.GetTenantId(http.User)
             }));
         api.MapGet("/tenants", async (PortalScope scope, CancellationToken ct) =>
-            Results.Ok(await scope.Tenants.AsNoTracking().OrderBy(t => t.TenantName).ToListAsync(ct)));
+        {
+            var tenants = scope.Tenants.AsNoTracking().OrderBy(t => t.TenantName);
+            if (scope.IsOperator) return Results.Ok(await tenants.ToListAsync(ct));
+            return Results.Ok(await tenants.Select(t => new
+            {
+                t.Id, t.EntraTenantId, t.TenantName, t.DefaultDomain, t.SpoRootUrl, t.SpoAdminUrl, t.AppCatalogUrl,
+                t.ConsentStatus, t.GrantedScopesJson, t.DiscoveredThemesJson, t.DiscoveredLabelsJson,
+                t.DefaultApproversJson, t.IsDemoTenant, t.ExpiresAt, t.LastConsentAt, t.LastHealthCheckAt,
+                t.LastError, t.CreatedAt, t.UpdatedAt
+            }).ToListAsync(ct));
+        });
         api.MapPost("/tenants/{id:guid}/health-check", QueueHealthAsync);
         api.MapPut("/tenants/{id:guid}/approvers", SaveApproversAsync).RequireAuthorization(EntraWebAuth.CustomerAdmin);
         api.MapPost("/tenants/{id:guid}/drift-scan", QueueDriftAsync);
@@ -126,7 +136,13 @@ internal static class PortalApi
         api.MapGet("/audit-logs", async (PortalScope scope, Guid? tenantId, Guid? jobId, CancellationToken ct) =>
             Results.Ok(await scope.AuditLogs.AsNoTracking()
                 .Where(a => (tenantId == null || a.TenantId == tenantId) && (jobId == null || a.JobId == jobId))
-                .OrderByDescending(a => a.CreatedAt).Take(100).ToListAsync(ct)));
+                .OrderByDescending(a => a.CreatedAt).Take(100)
+                .Select(a => new
+                {
+                    a.Id, a.JobId, a.TenantId, a.WorkspaceManifestId, a.WorkloadType, a.ActorType,
+                    ActorId = scope.IsOperator ? a.ActorId : null,
+                    a.Step, a.Action, a.TargetRef, a.SpRequestGuid, a.DiffJson, a.CreatedAt
+                }).ToListAsync(ct)));
 
         app.MapPost("/api/v1/manifests/{id:guid}/attest", AttestAsync)
             .RequireAuthorization(EntraWebAuth.Requester);
@@ -274,7 +290,7 @@ internal static class PortalApi
                 t.EntraTenantId == tenantId && t.ConsentStatus == "active", ct);
             return tenant is null ? Results.NotFound() : Results.Ok(new
             {
-                tenant = new { tenant.Id, tenant.TenantName, tenant.DefaultDomain },
+                tenant = new { tenant.Id, tenant.EntraTenantId, tenant.TenantName, tenant.DefaultDomain },
                 themes = ReadThemes(tenant.DiscoveredThemesJson),
                 templates = await scope.Db.WorkspaceTemplates.AsNoTracking().Where(t => t.IsEnabled
                         && (t.TenantId == null || t.TenantId == tenant.Id))
@@ -289,6 +305,24 @@ internal static class PortalApi
         });
         requests.MapGet("/token", (HttpContext http, IAntiforgery antiforgery) =>
             Results.Ok(new { requestToken = antiforgery.GetAndStoreTokens(http).RequestToken }));
+        requests.MapGet("/alias/{templateId}/{alias}", async (string templateId, string alias, PortalScope scope,
+            WorkloadRegistry workloads, CancellationToken ct) =>
+        {
+            var entraTenantId = scope.CallerTenantId;
+            if (entraTenantId is null) return Results.NotFound();
+            var tenant = await scope.Tenants.SingleOrDefaultAsync(t => t.EntraTenantId == entraTenantId
+                && t.ConsentStatus == "active", ct);
+            if (tenant is null) return Results.NotFound();
+            var template = await scope.Db.WorkspaceTemplates.AsNoTracking().SingleOrDefaultAsync(t => t.Slug == templateId
+                && t.IsEnabled && (t.TenantId == null || t.TenantId == tenant.Id), ct);
+            if (template is null) return Results.NotFound();
+            if (!Regex.IsMatch(alias, "\\A[A-Za-z0-9_-]{1,120}\\z", RegexOptions.CultureInvariant)
+                || !alias.StartsWith(WorkspaceTemplates.Prefix(template), StringComparison.OrdinalIgnoreCase))
+                return Results.BadRequest(new { error = "Enter an alias using the template prefix and letters, numbers, hyphens or underscores." });
+            if (await scope.Manifests.AnyAsync(m => m.TenantId == tenant.Id
+                && m.ResourceAlias.ToLower() == alias.ToLower(), ct)) return Results.Ok(new { exists = true });
+            return Results.Ok(new { exists = await workloads.Get("sharepoint").SiteAliasExistsAsync(tenant.ToContext(), alias, ct) });
+        });
         requests.MapPost("/", CreateWorkspaceRequestAsync);
     }
 

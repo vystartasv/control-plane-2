@@ -33,7 +33,8 @@ public sealed class PortalIsolationTests
             await create.ExecuteNonQueryAsync();
         try
         {
-            var first = new Tenant { EntraTenantId = Guid.NewGuid(), TenantName = "First", ConsentStatus = "active" };
+            var first = new Tenant { EntraTenantId = Guid.NewGuid(), TenantName = "First", ConsentStatus = "active",
+                MetadataJson = "{\"spoAdminUrlOverride\":\"https://internal-host.example.invalid\"}" };
             var second = new Tenant { EntraTenantId = Guid.NewGuid(), TenantName = "Second", ConsentStatus = "active" };
             var firstManifest = new WorkspaceManifest
             {
@@ -60,7 +61,7 @@ public sealed class PortalIsolationTests
             {
                 var db = scope.ServiceProvider.GetRequiredService<OrchestratorDb>();
                 db.AddRange(first, second, firstManifest, secondManifest, firstJob, secondJob);
-                db.AuditLogs.Add(new AuditLog { TenantId = first.Id, JobId = firstJob.Id, ActorType = "system_worker" });
+                db.AuditLogs.Add(new AuditLog { TenantId = first.Id, JobId = firstJob.Id, ActorType = "operator", ActorId = "operator-object-id" });
                 db.AuditLogs.Add(new AuditLog { TenantId = second.Id, JobId = secondJob.Id, ActorType = "system_worker" });
                 await db.SaveChangesAsync();
             }
@@ -75,10 +76,15 @@ public sealed class PortalIsolationTests
             using var operatorPage = await http.GetAsync("/admin");
             Assert.Equal(HttpStatusCode.Forbidden, operatorPage.StatusCode);
             await ExpectOnlyAsync(http, "/api/v1/tenants", first.Id);
+            var tenantViews = await http.GetFromJsonAsync<JsonElement[]>("/api/v1/tenants");
+            var tenantView = Assert.Single(tenantViews!);
+            Assert.False(tenantView.TryGetProperty("metadataJson", out _));
             await ExpectOnlyAsync(http, "/api/v1/manifests", firstManifest.Id);
             await ExpectOnlyAsync(http, "/api/v1/jobs", firstJob.Id);
             var audit = await http.GetFromJsonAsync<JsonElement[]>("/api/v1/audit-logs");
-            Assert.Equal(first.Id, Assert.Single(audit!).GetProperty("tenantId").GetGuid());
+            var auditView = Assert.Single(audit!);
+            Assert.Equal(first.Id, auditView.GetProperty("tenantId").GetGuid());
+            Assert.Equal(JsonValueKind.Null, auditView.GetProperty("actorId").ValueKind);
             using var pdf = await http.GetAsync($"/api/v1/tenants/{first.Id}/governance-report.pdf");
             Assert.Equal(HttpStatusCode.OK, pdf.StatusCode);
             Assert.Equal("application/pdf", pdf.Content.Headers.ContentType?.MediaType);
@@ -213,6 +219,8 @@ public sealed class PortalIsolationTests
 
         public Task<JsonElement> CaptureStateAsync(TenantContext tenant, string targetResourceUri, CancellationToken ct) =>
             Task.FromResult(JsonSerializer.SerializeToElement(new { resource = targetResourceUri }));
+
+        public Task<bool> SiteAliasExistsAsync(TenantContext tenant, string alias, CancellationToken ct) => Task.FromResult(false);
 
         public Task<PlanResult> PlanAsync(TenantContext tenant, WorkspaceManifest manifest, CancellationToken ct) =>
             Task.FromResult(new PlanResult(Writes == 0 ? [new("resource", "create", manifest.TargetResourceUri)] : []));

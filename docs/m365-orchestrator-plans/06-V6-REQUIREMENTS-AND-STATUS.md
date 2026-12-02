@@ -24,9 +24,9 @@ This status follows the supplied v6 specification pack and describes the impleme
 
 | Requirement | Status |
 | --- | --- |
-| SharePoint reconciliation | Implemented for the supported v1.1 fields: site lifecycle, collisions, title, owners and groups, sharing, hub, theme, quotas, sensitivity labels, libraries/folders, packages, extensions, pages/web parts, and lifecycle locks. SharePoint service behavior remains subject to the granted app permissions and tenant capabilities. |
-| Owner enforcement and health | Implemented for distinct minimum owners, daily Graph account health checks, and orphaned-owner attestation status. |
-| Seeded templates and `/request` | Implemented with four PostgreSQL-backed templates, tenant-scoped intake, aliases, owners, hub and discovered theme selection, risk-based approval, and attestation. |
+| SharePoint reconciliation | Implemented for supported v1.1 fields: site lifecycle, collisions, title, app-managed owner additions/removals, groups, sharing, hub, theme, quotas, sensitivity labels, libraries/folders, packages, extensions, pages/web parts, and lifecycle locks. Owner removals are restricted to principals recorded by this app; historical and manually assigned owners are preserved. |
+| Owner enforcement and health | Minimum owner counts, daily Graph account health checks, orphaned-owner attestation status, and active-owner checks before removing app-managed owners are implemented. Owners created before the owner ledger migration remain untracked and are preserved. |
+| Seeded templates and `/request` | Four PostgreSQL-backed templates and tenant-scoped intake include aliases, two owners, hub and discovered theme selection, risk-based approval, and attestation. `client-portal` includes a branded SPFx Application Customizer and solution reference; build `m365-brand-header/sharepoint/solution/m-365-brand-header.sppkg` and deploy it to the connected tenant App Catalog before reconciliation. `department-hub` includes a home page with Hero and Quick Links web parts. Alias preview checks known manifests and live SharePoint paths. The redirect tenant query is validated against the signed-in tenant. |
 | Approver notifications | Implemented through configured allowlisted HTTPS webhooks and allowlisted SMTP recipients. Operators manage destinations and encrypted SMTP credentials in `/admin/settings`. |
 | Drift and governance scheduling | Implemented for daily drift scans, attestation and reminders, owner health checks, and overdue auto-lock through the reconcile path. |
 | Governance reports and Golden Site capture | Implemented as tenant-scoped HTML/PDF reports and capture of supported SharePoint content. Capture limits are documented in `README.md`. |
@@ -36,14 +36,14 @@ This status follows the supplied v6 specification pack and describes the impleme
 | Requirement | Status |
 | --- | --- |
 | Operator and customer portals | Implemented for onboarding, package approval, jobs, audit, manifests, requests, and tenant governance. |
-| Dynamic settings and certificate rotation | Implemented for database-backed notification, scope, scheduler, and demo settings; encrypted secrets; and generate, verify, activate, and retire certificate slots. Workers load persistent settings at startup, so notification and workload configuration changes require a worker restart. |
+| Dynamic settings and certificate rotation | Implemented for database-backed notification, scope, scheduler, and demo settings; encrypted secrets; and generate, verify, activate, and retire certificate slots. Workers reload persistent settings before processing each job. |
 | Demo mode | Implemented for evaluation banner, tenant workspace and hourly job limits, configurable tenant lifetime, expiration, and expired manifest/job/audit cleanup. |
 | Metrics and operations | Implemented for `/healthz`, aggregate `/metrics`, setup, requests, attestation, and governance reports. |
-| README and verification | Implemented. Linux .NET 10 Release build and all 30 tests pass; local Compose config and HTTP health/setup/metrics smoke checks pass. No live M365 tenant deployment has been validated in this checkout. |
+| README and verification | Linux .NET 10 Release build and all 32 tests pass. The SPFx package builds successfully; its production dependency audit reports no vulnerabilities. Earlier local Compose health/setup/metrics smoke checks pass. No live M365 tenant deployment has been validated in this checkout. |
 
 ## Release verification
 
-The v6 migration adds settings, local-admin, template, and governance schema. Its `Up` path is additive and has been applied only to local test/Compose databases.
+The v6 migrations add settings, local-admin, template, governance, and app-managed owner tracking schema. Their `Up` paths are additive and have been applied only to disposable local test schemas (and the earlier v6 migration to the local Compose database).
 
 | Release evidence | Result |
 | --- | --- |
@@ -55,4 +55,4 @@ The v6 migration adds settings, local-admin, template, and governance schema. It
 | Platforms and smoke | Both images publish `linux/amd64` and `linux/arm64`. The published arm64 images were pulled and started with Compose; `/healthz`, `/setup`, and `/metrics` returned HTTP 200. |
 | Production deployment | No production migration, M365 tenant write, or backup has been performed. The existing VPS routes its current hostnames through Nginx, and no M365 hostname/DNS record or tenant application is configured for this service. |
 
-Production deployment remains gated on the owner identifying the public HTTPS hostname and the Entra tenant/application registration to connect. The existing VPS Nginx already owns ports 80 and 443, so Compose Caddy cannot bind those ports directly.
+Live tenant rendering and App Catalog behavior for the new templates remain unverified because no tenant test was run. Historical site owners that predate the owner ledger remain deliberately untracked and are not removed. No production deployment, migration, tenant write, or backup was performed in this checkout.

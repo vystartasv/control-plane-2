@@ -98,14 +98,15 @@ internal sealed class JobRunner(IServiceScopeFactory scopes, IConnectionMultiple
                         store.Audit(job, change.Step, change.Action, change.Target, change.Diff?.GetRawText(), change.RequestId);
                 }
                 var failure = RetryPolicy.Classify(cause, job.Attempts, job.MaxAttempts);
-                var error = RetryPolicy.PublicMessage(cause);
+                var authorizationFailure = RetryPolicy.IsTenantAuthorizationFailure(cause)
+                    && job.JobType is not ("NOTIFY_EMAIL" or "NOTIFY_WEBHOOK");
+                var error = authorizationFailure ? new TenantAuthorizationException().Message : RetryPolicy.PublicMessage(cause);
                 var trackedTenant = await db.Tenants.SingleAsync(t => t.Id == job.TenantId, execution.Token);
-                if (job.JobType == JobTypes.Onboard && trackedTenant.ConsentStatus != "suspended")
+                if (authorizationFailure && trackedTenant.ConsentStatus != "suspended")
                 {
                     trackedTenant.LastHealthCheckAt = DateTimeOffset.UtcNow;
                     trackedTenant.LastError = error;
-                    if (failure.Status == "failed_terminal")
-                        trackedTenant.ConsentStatus = "auth_error";
+                    trackedTenant.ConsentStatus = "auth_error";
                 }
                 if (job.JobType == JobTypes.Drift && job.WorkspaceManifestId is Guid manifestId)
                 {
@@ -201,6 +202,9 @@ internal sealed class JobRunner(IServiceScopeFactory scopes, IConnectionMultiple
 
 public static class RetryPolicy
 {
+    public static bool IsTenantAuthorizationFailure(Exception error) => error is TenantAuthorizationException
+        || error is WorkloadHttpException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden };
+
     public static (string Status, TimeSpan Delay) Classify(Exception error, int attempts, int maxAttempts)
     {
         var transient = error is TimeoutException or TaskCanceledException or RedisException

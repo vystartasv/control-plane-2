@@ -7,5 +7,6 @@
   <ItemGroup>
     <PackageReference Include="PnP.Core.Admin" Version="1.19.0" />
     <ProjectReference Include="../M365Orchestrator.Domain/M365Orchestrator.Domain.csproj" />
+    <ProjectReference Include="../M365Orchestrator.Infrastructure/M365Orchestrator.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

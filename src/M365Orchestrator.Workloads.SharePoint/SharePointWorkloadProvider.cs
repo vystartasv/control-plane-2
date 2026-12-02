@@ -1,7 +1,10 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
 using M365Orchestrator.Domain;
+using M365Orchestrator.Infrastructure;
 using PnP.Core;
 using PnP.Core.Admin.Model.SharePoint;
 using PnP.Core.Model.SharePoint;
@@ -9,7 +12,7 @@ using PnP.Core.Services;
 
 namespace M365Orchestrator.Workloads.SharePoint;
 
-public sealed partial class SharePointWorkloadProvider(SharePointContexts contexts) : IM365WorkloadProvider
+public sealed partial class SharePointWorkloadProvider(SharePointContexts contexts, OrchestratorDb db) : IM365WorkloadProvider
 {
     public string WorkloadType => "sharepoint";
 
@@ -63,6 +66,20 @@ public sealed partial class SharePointWorkloadProvider(SharePointContexts contex
     public Task<JsonElement> CaptureStateAsync(TenantContext tenant, string targetResourceUri, CancellationToken ct) =>
         InvokeAsync(() => CaptureAsync(tenant, SharePointContexts.TenantSite(tenant, targetResourceUri), ct));
 
+    public async Task<bool> SiteAliasExistsAsync(TenantContext tenant, string alias, CancellationToken ct)
+    {
+        if (!Regex.IsMatch(alias, "\\A[A-Za-z0-9_-]{1,120}\\z", RegexOptions.CultureInvariant))
+            throw new ArgumentException("Invalid SharePoint site alias.");
+        using var context = await contexts.OpenAsync(tenant, new Uri(tenant.SpoRootUrl), ct);
+        try
+        {
+            await InvokeAsync(() => context.Web.ExecuteRequestAsync(new ApiRequest(ApiRequestType.Graph,
+                $"sites/{new Uri(tenant.SpoRootUrl).Host}:/sites/{Uri.EscapeDataString(alias)}?$select=id")));
+            return true;
+        }
+        catch (WorkloadHttpException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return false; }
+    }
+
     public async Task<OwnerHealthResult> CheckOwnerHealthAsync(TenantContext tenant, string[] owners,
         CancellationToken ct)
     {
@@ -113,6 +130,7 @@ public sealed partial class SharePointWorkloadProvider(SharePointContexts contex
             ct.ThrowIfCancellationRequested();
             ownerNames.Add(await ResolveOwnerAsync(root, owner.UpnOrEntraId));
         }
+        string? initialManagedOwner = null;
 
         var wantedLock = desired.Lifecycle is { ArchiveOnExpiry: true, ReviewDueAt: { } due, LockState: not "NoAccess" } && due <= DateTimeOffset.UtcNow
             ? "ReadOnly" : desired.Lifecycle?.LockState;
@@ -141,8 +159,10 @@ public sealed partial class SharePointWorkloadProvider(SharePointContexts contex
             if (desired.Compliance?.SensitivityLabelId is { } sensitivityLabelId)
                 options.SensitivityLabelId = sensitivityLabelId;
             using var provisioned = await manager.CreateSiteCollectionAsync(options, vanityUrlOptions: vanity);
+            initialManagedOwner = ownerNames[0];
             Record(changes, "site", "create", target.AbsoluteUri, after: new { desired.Title, desired.Template, desired.Lcid });
             site = (target, await manager.GetSiteCollectionPropertiesAsync(target, vanity));
+            await SaveManagedOwnersAsync(manifest, [OwnerLogin(initialManagedOwner)], ct);
         }
 
         var properties = site.Properties;
@@ -185,7 +205,8 @@ public sealed partial class SharePointWorkloadProvider(SharePointContexts contex
             }
             Record(contentChanges, "title", "update", target.AbsoluteUri, originalTitle, desired.Title);
         }
-        await ReconcileAccessAsync(context, properties, vanity, desired.AccessControl, ownerNames, mutateContent, contentChanges, ct);
+        await ReconcileAccessAsync(tenant, manifest, initialManagedOwner, context, properties, vanity,
+            desired.AccessControl, ownerNames, mutateContent, contentChanges, ct);
         if (desired.Hub is not null)
         {
             var hub = desired.Hub.Action == "Join" ? desired.Hub.HubSiteId : Guid.Empty;
@@ -221,6 +242,18 @@ public sealed partial class SharePointWorkloadProvider(SharePointContexts contex
         }
         return changes;
     }
+
+    private async Task SaveManagedOwnersAsync(WorkspaceManifest manifest, IEnumerable<string> owners, CancellationToken ct)
+    {
+        manifest.ManagedOwnersJson = JsonSerializer.Serialize(owners.Distinct(StringComparer.OrdinalIgnoreCase));
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE workspace_manifests
+            SET managed_owners_json = CAST({manifest.ManagedOwnersJson} AS jsonb), updated_at = now()
+            WHERE id = {manifest.Id} AND tenant_id = {manifest.TenantId}
+            """, ct);
+    }
+
+    private static string OwnerLogin(string owner) => $"i:0#.f|membership|{owner}";
 
     private static async Task ReconcileQuotaAndLabelAsync(ISiteCollectionProperties properties, Uri target,
         Quotas? quotas, Compliance? compliance, bool apply, List<Change> changes, VanityUrlOptions vanity)

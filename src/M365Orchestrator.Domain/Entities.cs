@@ -72,6 +72,7 @@ public sealed class WorkspaceManifest
     public DateTimeOffset? ReviewDueAt { get; set; }
     public string AttestationStatus { get; set; } = "valid";
     public DateTimeOffset? LastAttestedAt { get; set; }
+    public string ManagedOwnersJson { get; set; } = "[]";
     public string ManifestJson { get; set; } = "{}";
     public string DesiredHash { get; set; } = "";
     public string? AppliedHash { get; set; }

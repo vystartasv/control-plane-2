@@ -1,14 +1,17 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using M365Orchestrator.Domain;
+using M365Orchestrator.Infrastructure;
 using M365Orchestrator.Workloads.SharePoint;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 
 namespace M365Orchestrator.Tests;
 
 public sealed class SharePointManifestTests
 {
-    private static SharePointWorkloadProvider Provider() => new(new SharePointContexts(null!, null!));
+    private static SharePointWorkloadProvider Provider() => new(new SharePointContexts(null!, null!),
+        new OrchestratorDb(new DbContextOptionsBuilder<OrchestratorDb>().UseNpgsql("Host=localhost;Database=unused").Options));
 
     private const string Workspace = """
         {

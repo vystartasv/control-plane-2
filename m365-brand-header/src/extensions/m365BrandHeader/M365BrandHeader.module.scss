@@ -1,0 +1,33 @@
+.header {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  min-height: 4.25rem;
+  padding: 0.625rem clamp(1rem, 4vw, 3rem);
+  border-bottom: 4px solid #005a9e;
+  background: #f3f7fb;
+  color: #172b4d;
+}
+
+.mark {
+  width: 0.5rem;
+  height: 2.25rem;
+  border-radius: 0.25rem;
+  background: #005a9e;
+}
+
+.title,
+.subtitle {
+  display: block;
+}
+
+.title {
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+
+.subtitle {
+  margin-top: 0.125rem;
+  color: #425466;
+  font-size: 0.875rem;
+}

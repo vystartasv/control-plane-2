@@ -534,6 +534,11 @@ namespace M365Orchestrator.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_reconciled_at");
 
+                    b.Property<string>("ManagedOwnersJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("managed_owners_json");
+
                     b.Property<string>("LifecycleState")
                         .IsRequired()
                         .HasColumnType("text")

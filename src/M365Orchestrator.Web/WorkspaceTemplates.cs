@@ -40,15 +40,23 @@ internal static class WorkspaceTemplates
                      parameter_schema_json, manifest_template_json)
                 VALUES (NULL, 'sharepoint', {item.Id}, {item.Name}, {item.Summary}, 'General',
                     {item.RequiresApproval}, CAST({parameterSchema} AS jsonb), CAST({manifest} AS jsonb))
-                ON CONFLICT (slug) WHERE tenant_id IS NULL DO NOTHING
+                ON CONFLICT (slug) WHERE tenant_id IS NULL DO UPDATE
+                SET name = EXCLUDED.name, description = EXCLUDED.description,
+                    requires_approval = EXCLUDED.requires_approval,
+                    parameter_schema_json = EXCLUDED.parameter_schema_json,
+                    manifest_template_json = EXCLUDED.manifest_template_json,
+                    is_enabled = true, updated_at = now()
                 """, ct);
         }
     }
 
     internal static JsonElement Build(WorkspaceTemplate template, Tenant tenant, WorkspaceRequestInput input)
     {
-        var manifest = JsonNode.Parse(template.ManifestTemplateJson)!.AsObject();
-        manifest["siteUrl"] = $"{tenant.SpoRootUrl.TrimEnd('/')}/sites/{input.Alias}";
+        var siteUrl = $"{tenant.SpoRootUrl.TrimEnd('/')}/sites/{input.Alias}";
+        var templateJson = template.ManifestTemplateJson.Replace(
+            "https://placeholder.sharepoint.com/sites/placeholder", siteUrl, StringComparison.Ordinal);
+        var manifest = JsonNode.Parse(templateJson)!.AsObject();
+        manifest["siteUrl"] = siteUrl;
         manifest["siteAlias"] = input.Alias;
         manifest["title"] = input.Title.Trim();
         if (manifest["lifecycle"] is JsonObject lifecycle)
@@ -87,13 +95,81 @@ internal static class WorkspaceTemplates
         catch (JsonException) { return ""; }
     }
 
-    private static JsonElement BuildPrototype(Template template)
+    internal static JsonElement BuildPrototype(Template template)
     {
         var owners = new[]
         {
             new { upnOrEntraId = "owner@example.com", principalType = "User" },
             new { upnOrEntraId = "backup@example.com", principalType = "User" }
         };
+        var siteUrl = "https://placeholder.sharepoint.com/sites/placeholder";
+        var isClientPortal = template.Id == "client-portal";
+        var extensions = isClientPortal ? new[]
+        {
+            new
+            {
+                name = "M365 Client Branding Header",
+                clientSideComponentId = Guid.Parse("b5aa009b-a5a0-491a-91c4-63af6a6bd17f"),
+                location = "ClientSideExtension.ApplicationCustomizer", scope = "Web",
+                properties = JsonSerializer.SerializeToElement(new
+                {
+                    title = "Client workspace", subtitle = "A shared space for your project team"
+                })
+            }
+        } : [];
+        var packages = isClientPortal ? new[]
+        {
+            new { solutionId = Guid.Parse("5faf6572-bf17-4050-8319-55c05bda365f"), minVersion = "1.0.0.0", installOnSite = true }
+        } : [];
+        var pages = template.Id == "department-hub" ? new[]
+        {
+            new
+            {
+                pageName = "Home.aspx", layoutType = "Home", promoteAsHomePage = true,
+                sections = new[]
+                {
+                    new
+                    {
+                        sectionKey = "department-overview", zoneTemplate = "OneColumnFullWidth",
+                        webParts = new object[]
+                        {
+                            new
+                            {
+                                instanceKey = "department-hero", webPartId = Guid.Parse("c4bd7b2f-7b6e-4599-8485-16504575f590"),
+                                title = "Department overview",
+                                properties = JsonSerializer.SerializeToElement(new
+                                {
+                                    heroLayoutThreshold = 640, carouselLayoutMaxWidth = 639, layoutCategory = 2, layout = 1,
+                                    content = new[] { new { id = "a53e698f-def0-400e-90cb-f1098272c322", type = "UrlLink", color = 4,
+                                        description = "Department documents and shared resources.", showDescription = true, showTitle = true,
+                                        showCallToAction = true, callToActionText = "Browse department documents", title = "Department overview",
+                                        link = siteUrl + "/Department_Documents", imageDisplayOption = 1, isDefaultImage = true,
+                                        isDefaultImageLoaded = true, isCustomImageLoaded = false, showFeatureText = false, alternateText = "" } },
+                                    isFullWidth = true
+                                })
+                            },
+                            new
+                            {
+                                instanceKey = "department-quick-links", webPartId = Guid.Parse("c70391ea-0b10-4ee9-b2b4-006d3fcad0cd"),
+                                title = "Department quick links",
+                                properties = JsonSerializer.SerializeToElement(new
+                                {
+                                    items = new[] { new { sourceItem = new { itemType = 2, fileExtension = "", progId = "",
+                                            url = siteUrl + "/Department_Documents", title = "Department Documents", description = "" },
+                                        thumbnailType = 2, id = 1, fabricReactIcon = new { iconName = "Library" } } },
+                                    isMigrated = true, layoutId = "Button", shouldShowThumbnail = false,
+                                    buttonLayoutOptions = new { showDescription = false, buttonTreatment = 2, iconPositionType = 2,
+                                        textAlignmentVertical = 2, textAlignmentHorizontal = 2, linesOfText = 2 },
+                                    listLayoutOptions = new { showDescription = false, showIcon = true },
+                                    waffleLayoutOptions = new { iconSize = 1, onlyShowThumbnail = false },
+                                    hideWebPartWhenEmpty = false, dataProviderId = "QuickLinks"
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        } : [];
         return JsonSerializer.SerializeToElement(new
         {
             schemaVersion = "1.1", workloadType = "sharepoint",
@@ -102,7 +178,7 @@ internal static class WorkspaceTemplates
             title = template.Name, template = template.SiteTemplate, lcid = 1033,
             lifecycle = new { lockState = "Unlock", reviewDueAt = DateTimeOffset.UtcNow.AddDays(template.ReviewDays), archiveOnExpiry = false },
             accessControl = new { sharingCapability = template.Sharing, owners, enforceMinimumOwners = true, minimumOwners = 2 },
-            theme = new { mode = "inherit" }, libraries = template.Libraries
+            theme = new { mode = "inherit" }, libraries = template.Libraries, pages, extensions, packages
         });
     }
 }

@@ -7,8 +7,12 @@ if (form) {
     let templates = [];
     let existingAliases = [];
     let token;
+    let availabilityTimer;
+    let previewVersion = 0;
     const selectedTemplate = () => templates.find((item) => item.id === templateSelect.value);
     const preview = () => {
+        clearTimeout(availabilityTimer);
+        const version = ++previewVersion;
         const item = selectedTemplate();
         summary.textContent = item ? `${item.summary} ${item.requiresApproval ? "Requires operator approval." : "Reconciliation starts after submission."}` : "";
         const prefixValid = !item || alias.value.toLowerCase().startsWith(item.prefix.toLowerCase());
@@ -17,6 +21,21 @@ if (form) {
             ? "This alias is already in use. Choose another alias."
             : prefixValid ? `Site alias: ${alias.value || item.prefix + "workspace"}` : `Alias must start with ${item.prefix}`;
         alias.placeholder = item ? `${item.prefix}workspace` : "workspace";
+        if (!item || collision || !prefixValid || !/^[A-Za-z0-9_-]{1,120}$/.test(alias.value)) return;
+        const previewText = document.getElementById("alias-preview");
+        previewText.textContent = "Checking SharePoint for an existing site…";
+        const resultAlias = alias.value;
+        availabilityTimer = setTimeout(async () => {
+            try {
+                const response = await fetch(`/api/v1/requests/alias/${encodeURIComponent(item.id)}/${encodeURIComponent(alias.value)}`, { credentials: "same-origin" });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || "SharePoint alias check failed.");
+                if (version === previewVersion && item.id === templateSelect.value && alias.value === resultAlias)
+                    previewText.textContent = result.exists ? "This SharePoint site alias already exists. Choose another alias." : `Available: ${alias.value}`;
+            } catch {
+                if (version === previewVersion) previewText.textContent = "Could not check SharePoint availability. Submission will still validate the alias.";
+            }
+        }, 350);
     };
     (async () => {
         try {
@@ -26,6 +45,9 @@ if (form) {
             ]);
             if (!contextResponse.ok || !tokenResponse.ok) throw new Error("Connect and finish onboarding for this tenant before submitting a workspace request.");
             const context = await contextResponse.json();
+            const requestedTenant = new URLSearchParams(window.location.search).get("tenant");
+            if (requestedTenant && requestedTenant.toLowerCase() !== context.tenant.entraTenantId.toLowerCase())
+                throw new Error("This request link is for a different organization. Open the request page from your organization's SharePoint admin center.");
             token = (await tokenResponse.json()).requestToken;
             templates = context.templates;
             existingAliases = context.existingAliases;
