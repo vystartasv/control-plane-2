@@ -4,5 +4,6 @@
     <ProjectReference Include="../M365Orchestrator.Workloads.SharePoint/M365Orchestrator.Workloads.SharePoint.csproj" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.8" />
     <PackageReference Include="Microsoft.IdentityModel.Validators" Version="8.23.0" />
+    <PackageReference Include="QRCoder" Version="1.9.0" />
   </ItemGroup>
 </Project>

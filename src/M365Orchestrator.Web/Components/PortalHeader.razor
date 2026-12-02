@@ -2,14 +2,17 @@
 <header class="topbar">
     <div class="topbar-inner">
         <a class="wordmark" href="/">M365 Orchestrator</a>
-        <nav aria-label="Admin workspace">
-            <a href="/admin" aria-current="@(Current == "admin" ? "page" : null)">Admin workspace</a>
-            <a href="/admin/settings" aria-current="@(Current == "settings" ? "page" : null)">Settings</a>
-            @if (string.IsNullOrWhiteSpace(Configuration["Entra:ClientId"]))
-            {
-                <a href="/setup">Connect Microsoft 365</a>
-            }
-        </nav>
+        @if (Current is not null)
+        {
+            <nav aria-label="Admin workspace">
+                <a href="/admin" aria-current="@(Current == "admin" ? "page" : null)">Admin workspace</a>
+                <a href="/admin/settings" aria-current="@(Current == "settings" ? "page" : null)">Settings</a>
+                @if (string.IsNullOrWhiteSpace(Configuration["Entra:ClientId"]))
+                {
+                    <a href="/setup">Connect Microsoft 365</a>
+                }
+            </nav>
+        }
     </div>
 </header>
 @if (Configuration.GetValue<bool>("DEMO_MODE"))

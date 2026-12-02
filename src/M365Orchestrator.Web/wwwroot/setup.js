@@ -7,6 +7,8 @@ const uploadCertificateForm = document.querySelector("#upload-certificate-form")
 const mfaSection = document.querySelector("#setup-mfa");
 const mfaEnrollment = document.querySelector("#mfa-enrollment");
 let enrollmentLoaded = false;
+let mfaQrObjectUrl;
+let setupStatus;
 let requestToken;
 
 function showError(message) {
@@ -17,6 +19,15 @@ function showError(message) {
 function showStatus(message) {
     statusBox.textContent = message;
     statusBox.hidden = false;
+}
+
+function clearEnrollmentMaterial() {
+    if (mfaQrObjectUrl) URL.revokeObjectURL(mfaQrObjectUrl);
+    mfaQrObjectUrl = undefined;
+    document.querySelector("#mfa-qr").removeAttribute("src");
+    document.querySelector("#mfa-key").value = "";
+    document.querySelector("#mfa-account").textContent = "";
+    enrollmentLoaded = false;
 }
 
 async function api(path, body) {
@@ -43,20 +54,26 @@ async function refreshRequestToken() {
 
 async function refresh() {
     const status = await api("/api/v1/setup/status");
+    setupStatus = status;
+    if (!status.mfaEnrollmentRequired) clearEnrollmentMaterial();
     const mfaSessionReset = status.isAuthenticated && !status.twoFactorEnabled;
     loginForm.hidden = status.isAuthenticated || status.mfaPending || status.setupCompleted && !status.localPasswordEnabled;
+    document.querySelector("#bootstrap-login-help").hidden = status.isAuthenticated || status.mfaPending;
     document.querySelector("#mfa-session-reset").hidden = !mfaSessionReset;
-    mfaSection.hidden = !status.mfaPending;
+    mfaSection.hidden = !status.mfaPending || status.mustChangePassword;
     mfaEnrollment.hidden = !status.mfaEnrollmentRequired;
     document.querySelector("#mfa-title").textContent = status.mfaEnrollmentRequired
-        ? "Secure the Owner account" : "Verify your sign-in";
-    if (status.mfaPending && status.mfaEnrollmentRequired && !enrollmentLoaded) {
+        ? "Step 3 · Enroll your authenticator" : "Verify your authenticator";
+    if (status.mfaPending && status.mfaEnrollmentRequired && !status.mustChangePassword && !enrollmentLoaded) {
         const enrollment = await api("/api/v1/setup/mfa/enrollment");
         document.querySelector("#mfa-key").value = enrollment.sharedKey;
         document.querySelector("#mfa-account").textContent = enrollment.account;
+        if (mfaQrObjectUrl) URL.revokeObjectURL(mfaQrObjectUrl);
+        mfaQrObjectUrl = URL.createObjectURL(new Blob([enrollment.qrCodeSvg], { type: "image/svg+xml" }));
+        document.querySelector("#mfa-qr").src = mfaQrObjectUrl;
         enrollmentLoaded = true;
     }
-    credentialsForm.hidden = !status.isAuthenticated || !status.mustChangePassword;
+    credentialsForm.hidden = !status.mustChangePassword || !(status.isAuthenticated || status.mfaPending);
     document.querySelector("#current-password-field").hidden = status.mustChangePassword;
     document.querySelector("#owner-ready").hidden = !status.isAuthenticated || status.mustChangePassword || mfaSessionReset;
     document.querySelector("#open-admin-workspace").hidden = !status.isAuthenticated || status.mustChangePassword || mfaSessionReset;
@@ -94,8 +111,10 @@ loginForm.addEventListener("submit", event => {
         });
         await refreshRequestToken();
         enrollmentLoaded = false;
-        showStatus(result.mfaEnrollmentRequired
-            ? "Sign-in complete. Set up an authenticator app to continue."
+        showStatus(result.mustChangePassword
+            ? "Sign-in complete. Enter your real work email and create your Owner password first."
+            : result.mfaEnrollmentRequired
+                ? "Sign-in complete. Set up an authenticator app to continue."
             : "Enter the code from your authenticator app to continue.");
     });
 });
@@ -108,6 +127,7 @@ document.querySelector("#mfa-code-form").addEventListener("submit", event => {
             document.querySelector("#recovery-code-list").textContent = result.recoveryCodes.join("\n");
             document.querySelector("#recovery-codes").hidden = false;
         }
+        showStatus("Authenticator verified. Save your recovery codes, then continue to the admin workspace.");
         await refresh();
     });
 });
@@ -144,11 +164,16 @@ credentialsForm.addEventListener("submit", event => {
     submit(credentialsForm, async data => {
         if (data.get("password") !== data.get("confirmPassword"))
             throw new Error("The new passwords do not match.");
-        const result = await api("/api/v1/setup/credentials", {
+        const path = setupStatus?.mfaPending
+            ? "/api/v1/setup/bootstrap-credentials"
+            : "/api/v1/setup/credentials";
+        const result = await api(path, {
             email: data.get("email"), currentPassword: data.get("currentPassword") || null,
             password: data.get("password"), confirmPassword: data.get("confirmPassword")
         });
         await refreshRequestToken();
+        if (setupStatus?.mfaPending)
+            showStatus("Owner account saved. Next, scan the authenticator QR code and enter its six-digit code.");
         return result;
     });
 });
@@ -205,6 +230,8 @@ try {
 } catch (error) {
     showError(error.message);
 }
+
+window.addEventListener("pagehide", clearEnrollmentMaterial);
 
 document.querySelector("#disable-password-form").addEventListener("submit", event => {
     event.preventDefault();

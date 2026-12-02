@@ -210,6 +210,8 @@ td pre { min-width: 12rem; }
 .editor[open] > summary { margin-bottom: .65rem; }
 .editor form, .editor form > label:not(.checkbox) { display: grid; gap: .65rem; }
 .editor form > p { color: var(--muted); font-size: .875rem; }
+.mfa-enrollment-grid { display: grid; grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr); align-items: start; gap: 1rem; margin: .8rem 0; }
+.mfa-qr { display: block; width: min(100%, 15rem); aspect-ratio: 1; padding: .5rem; border: 1px solid var(--line); border-radius: .4rem; background: #fff; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: .6rem; }
 label { font-size: .85rem; font-weight: 650; }
 label:not(.checkbox, .inline-field) { display: grid; min-width: 0; gap: .3rem; }
@@ -258,6 +260,7 @@ pre {
     .landing { padding: 3rem 0; }
     .landing h1 { font-size: 2.1rem; }
     .landing-roles { grid-template-columns: 1fr; }
+    .mfa-enrollment-grid { grid-template-columns: 1fr; }
     h1 { font-size: 1.65rem; }
     .fields { grid-template-columns: 1fr; }
 }

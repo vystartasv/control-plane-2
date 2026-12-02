@@ -37,7 +37,7 @@ docker compose logs migrator
 docker compose logs web
 ```
 
-The first web startup creates a random PostgreSQL password in a private Docker volume and one local bootstrap account. Its one-time password appears in the web logs. Open `http://localhost:8080/setup`, sign in as `admin`, and immediately create the Owner account with your email and a new password. That step is required before the admin workspace opens; the bootstrap login then stops working. Connect Microsoft 365 later from setup when you are ready. `GET /healthz` checks the web host's PostgreSQL connection.
+The first web startup creates a random PostgreSQL password in a private Docker volume and one local bootstrap account. Its one-time password appears in the web logs. Open `http://localhost:8080/setup` and sign in as `admin`. Enter your real work email and a new password for the Owner account; the temporary `admin` login stops working when you save it. Then scan the authenticator QR code (or enter its key manually), verify a six-digit code, and save the recovery codes. Connect Microsoft 365 later from setup when you are ready. `GET /healthz` checks the web host's PostgreSQL connection.
 
 To use a public hostname, set `PUBLIC_DOMAIN` in `.env`, point its DNS to this host, and allow inbound TCP 80 and 443. Caddy obtains and renews the HTTPS certificate. `.env.example` contains optional overrides; do not put a real private key or password in it. Compose applies EF Core migrations through its migrator service before starting the web and worker processes.
 

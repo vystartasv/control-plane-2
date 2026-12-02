@@ -11,6 +11,7 @@ using Microsoft.Extensions.Options;
 using M365Orchestrator.Domain;
 using M365Orchestrator.Infrastructure;
 using M365Orchestrator.Infrastructure.Entra;
+using QRCoder;
 
 namespace M365Orchestrator.Web.Auth;
 
@@ -25,6 +26,7 @@ internal static class SetupApi
             Results.Ok(new { requestToken = antiforgery.GetAndStoreTokens(http).RequestToken }));
         setup.MapGet("/status", StatusAsync);
         setup.MapPost("/bootstrap-login", LoginAsync).RequireRateLimiting("setup-login");
+        setup.MapPost("/bootstrap-credentials", UpdateBootstrapCredentialsAsync).RequireRateLimiting("setup-login");
         setup.MapGet("/mfa/enrollment", MfaEnrollmentAsync);
         setup.MapPost("/mfa/verify", VerifyMfaAsync).RequireRateLimiting("setup-login");
         setup.MapPost("/mfa/recovery", VerifyRecoveryCodeAsync).RequireRateLimiting("setup-login");
@@ -68,7 +70,7 @@ internal static class SetupApi
             twoFactorEnabled = admin?.TwoFactorEnabled ?? false,
             mfaPending = pending is not null,
             mfaEnrollmentRequired = pending is { TwoFactorEnabled: false },
-            mustChangePassword = admin?.MustChangePassword ?? false,
+            mustChangePassword = admin?.MustChangePassword ?? pending?.MustChangePassword ?? false,
             setupCompleted = await RuntimeSettings.GetBooleanAsync(db, "setup_completed", ct),
             hasCertificate = HasCertificate(configuration, "primary", "pfx"),
             email = admin?.Email,
@@ -117,7 +119,12 @@ internal static class SetupApi
             EntraWebAuth.MfaPendingScheme);
         await http.SignInAsync(EntraWebAuth.MfaPendingScheme, new ClaimsPrincipal(pendingIdentity),
             new AuthenticationProperties { IsPersistent = false, AllowRefresh = false });
-        return Results.Ok(new { mfaPending = true, mfaEnrollmentRequired = !admin.TwoFactorEnabled });
+        return Results.Ok(new
+        {
+            mfaPending = true,
+            mfaEnrollmentRequired = !admin.TwoFactorEnabled,
+            mustChangePassword = admin.MustChangePassword
+        });
     }
 
     private static async Task<IResult> MfaEnrollmentAsync(HttpContext http, OrchestratorDb db,
@@ -134,7 +141,17 @@ internal static class SetupApi
             key = await users.GetAuthenticatorKeyAsync(admin);
         }
         if (string.IsNullOrEmpty(key)) return Results.Problem("Authenticator setup could not be started.");
-        return Results.Ok(new { sharedKey = key, account = admin.Email ?? admin.UserName });
+        http.Response.Headers.CacheControl = "no-store";
+        var account = admin.Email ?? admin.UserName ?? "Owner";
+        var payload = new PayloadGenerator.OneTimePassword
+        {
+            Secret = key,
+            Issuer = "M365 Orchestrator",
+            Label = account
+        };
+        using var qrCodeData = QRCodeGenerator.GenerateQrCode(payload);
+        using var qrCode = new SvgQRCode(qrCodeData);
+        return Results.Ok(new { sharedKey = key, account, qrCodeSvg = qrCode.GetGraphic() });
     }
 
     private static async Task<IResult> VerifyMfaAsync(HttpContext http, MfaCodeInput input, OrchestratorDb db,
@@ -217,6 +234,25 @@ internal static class SetupApi
         var admin = await CurrentAdminAsync(http.User, db, ct);
         if (admin is null)
             return Results.Unauthorized();
+        return await SaveCredentialsAsync(admin, input, db, users, signIn, ct);
+    }
+
+    private static async Task<IResult> UpdateBootstrapCredentialsAsync(HttpContext http, CredentialsInput input,
+        OrchestratorDb db, UserManager<LocalAdmin> users, IAntiforgery antiforgery, CancellationToken ct)
+    {
+        if (!await ValidateCsrfAsync(http, antiforgery))
+            return Results.BadRequest(new { error = "Request token is invalid. Reload and retry." });
+        var admin = await PendingAdminAsync(http, db, ct);
+        if (admin is null || !admin.MustChangePassword || !admin.LocalPasswordEnabled
+            || await users.IsLockedOutAsync(admin))
+            return Results.Unauthorized();
+        return await SaveCredentialsAsync(admin, input, db, users, null, ct);
+    }
+
+    private static async Task<IResult> SaveCredentialsAsync(LocalAdmin admin, CredentialsInput input,
+        OrchestratorDb db, UserManager<LocalAdmin> users, SignInManager<LocalAdmin>? signIn,
+        CancellationToken ct)
+    {
         var email = input.Email?.Trim().ToLowerInvariant() ?? "";
         var password = input.Password ?? "";
         if (!string.Equals(password, input.ConfirmPassword, StringComparison.Ordinal))
@@ -244,7 +280,7 @@ internal static class SetupApi
         if (!updateResult.Succeeded)
             return Results.BadRequest(new { error = "The Owner account could not be saved." });
         await transaction.CommitAsync(ct);
-        await signIn.RefreshSignInAsync(admin);
+        if (signIn is not null) await signIn.RefreshSignInAsync(admin);
         return Results.Ok(new { email = admin.Email, mustChangePassword = false });
     }
 

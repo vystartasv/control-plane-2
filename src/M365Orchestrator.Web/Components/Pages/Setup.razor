@@ -5,7 +5,7 @@
 
 <main id="main" class="landing setup" tabindex="-1">
     <h1>First-time setup</h1>
-    <p>Create the Owner account first. Connect Microsoft 365 whenever you’re ready.</p>
+    <p>Sign in with the one-time password, enter your real work email and new password, then enroll your authenticator. The temporary <strong>admin</strong> login stops working when you save the Owner account.</p>
     <div id="setup-error" class="notice error" role="alert" hidden></div>
     <div id="setup-status" class="notice" role="status" hidden></div>
     <div id="mfa-session-reset" class="notice" hidden>
@@ -15,16 +15,18 @@
     <p id="entra-signin" hidden><a class="button" href="/auth/signin">Sign in with Microsoft Entra</a></p>
 
     <section id="setup-login" class="editor">
-        <h2>First login</h2>
-        <p>Sign in once with username <strong>admin</strong> and this installation’s one-time password. You’ll create the Owner account next.</p>
+        <div id="bootstrap-login-help">
+            <h2>Step 1 · Sign in</h2>
+            <p>Use username <strong>admin</strong> and this installation’s one-time password. Next, enter your real work email and create a new password.</p>
+        </div>
         <form id="bootstrap-login-form">
             <label>Username<input name="email" type="text" autocomplete="username" value="admin" required /></label>
             <label>One-time password<input name="password" type="password" autocomplete="current-password" required /></label>
             <button class="primary" type="submit">Sign in</button>
         </form>
         <form id="credentials-form" hidden>
-            <h3>Create the Owner account</h3>
-            <p>This is required before opening the admin workspace. Your work email becomes the Owner login.</p>
+            <h3>Step 2 · Create the Owner account</h3>
+            <p>Your work email becomes the Owner login. After you save it, the temporary <strong>admin</strong> login is disabled. You’ll enroll an authenticator next.</p>
             <label>Owner email<input name="email" type="email" autocomplete="email" required /></label>
             <label id="current-password-field">Current password<input name="currentPassword" type="password" autocomplete="current-password" /></label>
             <label>New password<input name="password" type="password" autocomplete="new-password" minlength="14" required /></label>
@@ -46,11 +48,19 @@
     </section>
 
     <section id="setup-mfa" class="editor" hidden>
-        <h2 id="mfa-title">Secure the Owner account</h2>
+        <h2 id="mfa-title">Step 3 · Secure the Owner account</h2>
         <div id="mfa-enrollment" hidden>
-            <p>Set up an authenticator app before continuing. Add this account manually with the key below, then enter the current six-digit code.</p>
-            <p><strong>Account:</strong> <span id="mfa-account"></span></p>
-            <label>Authenticator setup key<input id="mfa-key" readonly autocomplete="off" /></label>
+            <p>Open Microsoft Authenticator, Google Authenticator, or another time-based authenticator. Choose to add an account and scan this QR code.</p>
+            <div class="mfa-enrollment-grid">
+                <img id="mfa-qr" class="mfa-qr" alt="Authenticator setup QR code" />
+                <div>
+                    <p><strong>Account:</strong> <span id="mfa-account"></span></p>
+                    <p>If you can’t scan the QR code, add the account manually with this key:</p>
+                    <label for="mfa-key">Manual setup key</label>
+                    <input id="mfa-key" readonly autocomplete="off" />
+                </div>
+            </div>
+            <p>Then enter the current six-digit code below. After verification, save your recovery codes.</p>
         </div>
         <form id="mfa-code-form">
             <label>Authenticator code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" required /></label>
@@ -84,7 +94,7 @@
     </section>
 
     <section id="setup-connect" class="editor" hidden>
-        <h2>Step 3 · Connect Microsoft Entra</h2>
+        <h2>Connect Microsoft Entra (optional)</h2>
         <ol>
             <li><a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade" target="_blank" rel="noreferrer">Register a multi-tenant application</a> and add the <code>/signin-oidc</code> and <code>/auth/consent/callback</code> redirect URIs for this host.</li>
             <li>Upload the certificate from Step 2 and grant SharePoint <code>Sites.FullControl.All</code> and <code>SharePointTenantSettings.ReadWrite.All</code>, plus Graph <code>Sites.FullControl.All</code> and <code>Directory.Read.All</code>.</li>
